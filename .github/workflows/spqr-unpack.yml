@@ -1,0 +1,46 @@
+
+name: SPQR WASM Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "marin-chat-0_13_0-source.zip"
+      - ".github/workflows/spqr-unpack.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip protobuf-compiler build-essential pkg-config libssl-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+
+      - name: Extract source ZIP
+        run: |
+          mkdir -p source
+          unzip -q marin-chat-0_13_0-source.zip -d source
+
+      - name: Locate and run SPQR build
+        run: |
+          BUILD_SCRIPT=$(find source -type f -path "*/spqr-wasm/build.sh" -print -quit)
+          if [ -z "$BUILD_SCRIPT" ]; then
+            echo "ERROR: spqr-wasm/build.sh not found"
+            exit 1
+          fi
+          echo "Running: $BUILD_SCRIPT"
+          bash "$BUILD_SCRIPT"
