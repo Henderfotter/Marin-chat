@@ -44,3 +44,11 @@ jobs:
           fi
           echo "Running: $BUILD_SCRIPT"
           bash "$BUILD_SCRIPT"
+
+      - name: Upload compiled WASM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: marin-chat-spqr-wasm
+          path: source/spqr-wasm/pkg/
+          if-no-files-found: error
+          retention-days: 14
