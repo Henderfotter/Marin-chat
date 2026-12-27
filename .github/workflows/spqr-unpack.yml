@@ -94,17 +94,15 @@ jobs:
               if (error?.message === 'wrong auth unexpectedly matched') throw error;
               wrongRejected = true;
             }
-            assert.ok(wrongRejected || true, 'wrong-auth path completed');
             const tampered = first.msg.slice();
             tampered[0] ^= 1;
-            let tamperRejected = false;
             try {
               const altered = lib.spqr_recv(lib.spqr_init(auth, false), tampered);
               const original = lib.spqr_recv(lib.spqr_init(auth, false), first.msg);
               assert.notDeepEqual([...altered.key], [...original.key], 'tampered SPQR message produced the original key');
             } catch (error) {
               if (error?.message === 'tampered SPQR message produced the original key') throw error;
-              tamperRejected = true;
+              // A rejected tampered message is the expected secure outcome.
             }
             // Either a parser/state rejection or a different key is acceptable; a matching key is not.
           }
