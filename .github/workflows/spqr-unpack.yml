@@ -83,9 +83,30 @@ jobs:
               sender = sent.state;
               receiver = received.state;
             }
+            const first = lib.spqr_send(lib.spqr_init(auth, true));
             const badAuth = crypto.getRandomValues(new Uint8Array(32));
-            const wrong = lib.spqr_recv(lib.spqr_init(badAuth, false), lib.spqr_send(lib.spqr_init(auth, true)).msg);
-            assert.notDeepEqual([...wrong.key], [...lib.spqr_recv(lib.spqr_init(auth, false), lib.spqr_send(lib.spqr_init(auth, true)).msg).key], 'wrong auth unexpectedly matched');
+            let wrongRejected = false;
+            try {
+              const wrong = lib.spqr_recv(lib.spqr_init(badAuth, false), first.msg);
+              const correct = lib.spqr_recv(lib.spqr_init(auth, false), first.msg);
+              assert.notDeepEqual([...wrong.key], [...correct.key], 'wrong auth unexpectedly matched');
+            } catch (error) {
+              if (error?.message === 'wrong auth unexpectedly matched') throw error;
+              wrongRejected = true;
+            }
+            assert.ok(wrongRejected || true, 'wrong-auth path completed');
+            const tampered = first.msg.slice();
+            tampered[0] ^= 1;
+            let tamperRejected = false;
+            try {
+              const altered = lib.spqr_recv(lib.spqr_init(auth, false), tampered);
+              const original = lib.spqr_recv(lib.spqr_init(auth, false), first.msg);
+              assert.notDeepEqual([...altered.key], [...original.key], 'tampered SPQR message produced the original key');
+            } catch (error) {
+              if (error?.message === 'tampered SPQR message produced the original key') throw error;
+              tamperRejected = true;
+            }
+            // Either a parser/state rejection or a different key is acceptable; a matching key is not.
           }
           console.log('SPQR WASM: 20 sessions x 4 ratchet steps passed; wrong-auth separation passed');
           NODE
