@@ -7,6 +7,7 @@ on:
       - "marin-chat-0_13_0-source.zip"
       - ".github/workflows/spqr-unpack.yml"
       - "scripts/harden-spqr.py"
+      - "scripts/fix-image-lightbox.py"
 
 permissions:
   contents: read
@@ -36,6 +37,12 @@ jobs:
         run: |
           mkdir -p source
           unzip -q marin-chat-0_13_0-source.zip -d source
+
+      - name: Fix encrypted image attachment viewer
+        run: |
+          python3 scripts/fix-image-lightbox.py
+          CHAT_JS=$(find source -type f -path "*/assets/chat.js" -print -quit)
+          node --check "$CHAT_JS"
 
       - name: Harden SPQR initialization (fail closed)
         run: python3 scripts/harden-spqr.py
