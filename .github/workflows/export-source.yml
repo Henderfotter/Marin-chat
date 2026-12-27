@@ -1,0 +1,25 @@
+name: Export Marin Chat source for maintenance
+on:
+  push:
+    paths:
+      - ".github/workflows/export-source.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source archive
+        run: |
+          mkdir -p exported
+          unzip -q marin-chat-0_13_0-source.zip -d exported
+          test -f exported/marin-chat/marin-chat.php
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marin-chat-source-tree
+          path: exported/
+          if-no-files-found: error
+          retention-days: 3
