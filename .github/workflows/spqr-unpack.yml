@@ -1,4 +1,3 @@
-
 name: SPQR WASM Build
 
 on:
@@ -22,7 +21,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip protobuf-compiler build-essential pkg-config libssl-dev
+          sudo apt-get install -y unzip protobuf-compiler build-essential pkg-config libssl-dev zip
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -45,10 +44,49 @@ jobs:
           echo "Running: $BUILD_SCRIPT"
           bash "$BUILD_SCRIPT"
 
+      - name: Integrate compiled WASM into plugin
+        run: |
+          set -euo pipefail
+          PLUGIN_FILE=$(find source -type f -name "marin-chat.php" -print -quit)
+          if [ -z "$PLUGIN_FILE" ]; then
+            echo "ERROR: marin-chat.php not found in source archive"
+            exit 1
+          fi
+          PLUGIN_ROOT=$(dirname "$PLUGIN_FILE")
+          PKG_DIR="source/spqr-wasm/pkg"
+          if [ ! -d "$PKG_DIR" ]; then
+            PKG_DIR=$(find source -type d -path "*/spqr-wasm/pkg" -print -quit)
+          fi
+          if [ -z "$PKG_DIR" ] || [ ! -d "$PKG_DIR" ]; then
+            echo "ERROR: compiled SPQR pkg directory not found"
+            exit 1
+          fi
+          if ! find "$PKG_DIR" -maxdepth 1 -type f -name "*.wasm" | grep -q .; then
+            echo "ERROR: no .wasm binary found in $PKG_DIR"
+            exit 1
+          fi
+          mkdir -p "$PLUGIN_ROOT/assets/spqr-wasm"
+          cp -a "$PKG_DIR"/. "$PLUGIN_ROOT/assets/spqr-wasm/"
+          echo "Plugin root: $PLUGIN_ROOT"
+          echo "Integrated files:"
+          find "$PLUGIN_ROOT/assets/spqr-wasm" -maxdepth 1 -type f -printf '%f (%s bytes)\n'
+          mkdir -p dist
+          PLUGIN_NAME=$(basename "$PLUGIN_ROOT")
+          (cd "$(dirname "$PLUGIN_ROOT")" && zip -qr "$GITHUB_WORKSPACE/dist/marin-chat-spqr-ready.zip" "$PLUGIN_NAME")
+          unzip -t dist/marin-chat-spqr-ready.zip
+
       - name: Upload compiled WASM package
         uses: actions/upload-artifact@v4
         with:
           name: marin-chat-spqr-wasm
           path: source/spqr-wasm/pkg/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload installable WordPress plugin ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: marin-chat-spqr-ready
+          path: dist/marin-chat-spqr-ready.zip
           if-no-files-found: error
           retention-days: 14
