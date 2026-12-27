@@ -6,6 +6,7 @@ on:
     paths:
       - "marin-chat-0_13_0-source.zip"
       - ".github/workflows/spqr-unpack.yml"
+      - "scripts/harden-spqr.py"
 
 permissions:
   contents: read
@@ -33,6 +34,17 @@ jobs:
         run: |
           mkdir -p source
           unzip -q marin-chat-0_13_0-source.zip -d source
+
+      - name: Harden SPQR initialization (fail closed)
+        run: python3 scripts/harden-spqr.py
+
+      - name: Validate JavaScript syntax
+        run: |
+          set -euo pipefail
+          SPQR_JS=$(find source -type f -path "*/assets/spqr.js" -print -quit)
+          E2EE_JS=$(find source -type f -path "*/assets/e2ee.js" -print -quit)
+          node --check "$SPQR_JS"
+          node --check "$E2EE_JS"
 
       - name: Locate and run SPQR build
         run: |
