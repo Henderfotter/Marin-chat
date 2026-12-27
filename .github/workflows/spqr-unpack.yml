@@ -48,6 +48,55 @@ jobs:
           node --check "$SPQR_JS"
           node --check "$E2EE_JS"
 
+      - name: Test ML-KEM, downgrade protection, and encrypted attachments
+        run: |
+          set -euo pipefail
+          ASSETS=$(dirname "$(find source -type f -path "*/assets/e2ee.js" -print -quit)")
+          cd "$ASSETS"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { webcrypto } from 'node:crypto';
+          import { keygen, encapsulate, decapsulate } from './pq-mlkem.js';
+          import { PQ_ALGORITHM_ID, negotiateCrypto } from './pq-hybrid.js';
+          import { encryptAttachment, decryptAttachment } from './e2ee.js';
+          globalThis.crypto ??= webcrypto;
+          const hex = (bytes) => Buffer.from(bytes).toString('hex');
+
+          for (let i = 0; i < 50; i++) {
+            const keys = keygen(crypto.getRandomValues(new Uint8Array(64)));
+            const { cipherText, sharedSecret } = encapsulate(keys.publicKey);
+            assert.equal(hex(decapsulate(cipherText, keys.secretKey)), hex(sharedSecret), 'ML-KEM round trip');
+            const altered = cipherText.slice();
+            altered[i % altered.length] ^= 1;
+            assert.notEqual(hex(decapsulate(altered, keys.secretKey)), hex(sharedSecret), 'ML-KEM implicit rejection');
+          }
+
+          assert.throws(() => negotiateCrypto(
+            { algorithms: ['OLM-AES256GCM-V1'], requirePostQuantum: true },
+            { algorithms: ['OLM-AES256GCM-V1'] }
+          ), /pq_downgrade_refused/);
+          assert.throws(() => negotiateCrypto(
+            { algorithms: [PQ_ALGORITHM_ID], requirePostQuantum: true, pqProviderReady: false },
+            { algorithms: [PQ_ALGORITHM_ID], pqProviderReady: true }
+          ), /pq_provider_unavailable/);
+
+          const file = new Blob([new TextEncoder().encode('Marin E2EE attachment test')], { type: 'text/plain' });
+          Object.defineProperty(file, 'name', { value: 'attachment.txt' });
+          const encrypted = await encryptAttachment(file);
+          const clear = await decryptAttachment(encrypted.blob, encrypted.metadata);
+          assert.equal(await clear.text(), 'Marin E2EE attachment test');
+          const bytes = new Uint8Array(await encrypted.blob.arrayBuffer());
+          bytes[0] ^= 1;
+          await assert.rejects(() => decryptAttachment(new Blob([bytes]), encrypted.metadata));
+          await assert.rejects(() => decryptAttachment(encrypted.blob, { ...encrypted.metadata, name: '../unsafe.txt' }));
+          console.log('ML-KEM: 50 round trips and implicit-rejection checks; downgrade guards; attachment round-trip/tamper/filename checks passed.');
+          NODE
+
+      - name: PHP syntax validation
+        run: |
+          set -euo pipefail
+          find source -type f -name "*.php" -print0 | xargs -0 -r -n1 php -l
+
       - name: Locate and run SPQR build
         run: |
           BUILD_SCRIPT=$(find source -type f -path "*/spqr-wasm/build.sh" -print -quit)
@@ -70,10 +119,8 @@ jobs:
           import { pathToFileURL } from 'node:url';
           import { webcrypto } from 'node:crypto';
           globalThis.crypto ??= webcrypto;
-          const js = process.env.SPQR_JS;
-          const wasm = process.env.SPQR_WASM;
-          const lib = await import(pathToFileURL(js).href);
-          await lib.default(await readFile(wasm));
+          const lib = await import(pathToFileURL(process.env.SPQR_JS).href);
+          await lib.default(await readFile(process.env.SPQR_WASM));
           for (let i = 0; i < 20; i++) {
             const auth = crypto.getRandomValues(new Uint8Array(32));
             let sender = lib.spqr_init(auth, true);
@@ -87,14 +134,12 @@ jobs:
             }
             const first = lib.spqr_send(lib.spqr_init(auth, true));
             const badAuth = crypto.getRandomValues(new Uint8Array(32));
-            let wrongRejected = false;
             try {
               const wrong = lib.spqr_recv(lib.spqr_init(badAuth, false), first.msg);
               const correct = lib.spqr_recv(lib.spqr_init(auth, false), first.msg);
               assert.notDeepEqual([...wrong.key], [...correct.key], 'wrong auth unexpectedly matched');
             } catch (error) {
               if (error?.message === 'wrong auth unexpectedly matched') throw error;
-              wrongRejected = true;
             }
             const tampered = first.msg.slice();
             tampered[0] ^= 1;
@@ -104,12 +149,11 @@ jobs:
               assert.notDeepEqual([...altered.key], [...original.key], 'tampered SPQR message produced the original key');
             } catch (error) {
               if (error?.message === 'tampered SPQR message produced the original key') throw error;
-              // A rejected tampered message is the expected secure outcome.
             }
-            // Either a parser/state rejection or a different key is acceptable; a matching key is not.
           }
-          console.log('SPQR WASM: 20 sessions x 4 ratchet steps passed; wrong-auth separation passed');
+          console.log('SPQR WASM: 20 sessions x 4 ratchet steps; wrong-auth and tamper separation passed.');
           NODE
+
       - name: Integrate compiled WASM into plugin
         run: |
           set -euo pipefail
@@ -135,7 +179,7 @@ jobs:
           cp -a "$PKG_DIR"/. "$PLUGIN_ROOT/assets/spqr-wasm/"
           echo "Plugin root: $PLUGIN_ROOT"
           echo "Integrated files:"
-          find "$PLUGIN_ROOT/assets/spqr-wasm" -maxdepth 1 -type f -printf '%f (%s bytes)\n'
+          find "$PLUGIN_ROOT/assets/spqr-wasm" -maxdepth 1 -type f -printf '%f (%s bytes)\\n'
           mkdir -p dist
           PLUGIN_NAME=$(basename "$PLUGIN_ROOT")
           (cd "$(dirname "$PLUGIN_ROOT")" && zip -qr "$GITHUB_WORKSPACE/dist/marin-chat-spqr-ready.zip" "$PLUGIN_NAME")
