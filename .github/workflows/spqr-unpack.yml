@@ -62,9 +62,7 @@ jobs:
           PKG=$(find source -type f -path "*/spqr-wasm/pkg/marin_spqr.js" -print -quit)
           WASM=$(dirname "$PKG")/marin_spqr_bg.wasm
           test -f "$PKG" && test -s "$WASM"
-          echo "SPQR_JS=$PKG" >> "$GITHUB_ENV"
-          echo "SPQR_WASM=$WASM" >> "$GITHUB_ENV"
-          node --input-type=module <<'NODE'
+          SPQR_JS="$PKG" SPQR_WASM="$WASM" node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { readFile } from 'node:fs/promises';
           import { pathToFileURL } from 'node:url';
