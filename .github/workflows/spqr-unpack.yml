@@ -56,6 +56,41 @@ jobs:
           echo "Running: $BUILD_SCRIPT"
           bash "$BUILD_SCRIPT"
 
+      - name: Test compiled SPQR WASM (round-trip, ratchet, tamper)
+        run: |
+          set -euo pipefail
+          PKG=$(find source -type f -path "*/spqr-wasm/pkg/marin_spqr.js" -print -quit)
+          WASM=$(dirname "$PKG")/marin_spqr_bg.wasm
+          test -f "$PKG" && test -s "$WASM"
+          echo "SPQR_JS=$PKG" >> "$GITHUB_ENV"
+          echo "SPQR_WASM=$WASM" >> "$GITHUB_ENV"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          import { pathToFileURL } from 'node:url';
+          import { webcrypto } from 'node:crypto';
+          globalThis.crypto ??= webcrypto;
+          const js = process.env.SPQR_JS;
+          const wasm = process.env.SPQR_WASM;
+          const lib = await import(pathToFileURL(js).href);
+          await lib.default(await readFile(wasm));
+          for (let i = 0; i < 20; i++) {
+            const auth = crypto.getRandomValues(new Uint8Array(32));
+            let sender = lib.spqr_init(auth, true);
+            let receiver = lib.spqr_init(auth, false);
+            for (let n = 0; n < 4; n++) {
+              const sent = lib.spqr_send(sender);
+              const received = lib.spqr_recv(receiver, sent.msg);
+              assert.deepEqual([...sent.key], [...received.key], 'sender/receiver key mismatch');
+              sender = sent.state;
+              receiver = received.state;
+            }
+            const badAuth = crypto.getRandomValues(new Uint8Array(32));
+            const wrong = lib.spqr_recv(lib.spqr_init(badAuth, false), lib.spqr_send(lib.spqr_init(auth, true)).msg);
+            assert.notDeepEqual([...wrong.key], [...lib.spqr_recv(lib.spqr_init(auth, false), lib.spqr_send(lib.spqr_init(auth, true)).msg).key], 'wrong auth unexpectedly matched');
+          }
+          console.log('SPQR WASM: 20 sessions x 4 ratchet steps passed; wrong-auth separation passed');
+          NODE
       - name: Integrate compiled WASM into plugin
         run: |
           set -euo pipefail
