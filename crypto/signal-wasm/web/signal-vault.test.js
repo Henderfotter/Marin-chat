@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { indexedDB } from "fake-indexeddb";
 import { webcrypto } from "node:crypto";
-import { openSignalVault } from "./signal-vault.js";
+import { openSignalVault, runAtomicSignalOperation } from "./signal-vault.js";
 
 const cryptoImpl = {
   subtle: webcrypto.subtle,
@@ -39,4 +39,50 @@ test("isolates accounts and device identities", async () => {
   await a.commit(0, { counter: 5 });
   assert.deepEqual(await b.read(), { revision: 0, state: null });
   a.close(); b.close();
+});
+
+
+test("commits the complete Signal snapshot before returning operation output", async () => {
+  const vault = await openSignalVault({ accountId: "atomic-user", deviceId: "browser-a", indexedDBImpl: indexedDB, cryptoImpl });
+  const createDevice = async () => ({
+    counter: 0,
+    async send() { this.counter += 1; return "ciphertext"; },
+    exportState() { return JSON.stringify({ counter: this.counter, ratchet: "advanced" }); }
+  });
+  const restoreDevice = (_name, _deviceId, json) => {
+    const state = JSON.parse(json);
+    return {
+      counter: state.counter,
+      async send() { this.counter += 1; return "ciphertext"; },
+      exportState() { return JSON.stringify({ counter: this.counter, ratchet: "advanced" }); }
+    };
+  };
+
+  const output = await runAtomicSignalOperation({
+    vault, name: "local-user", deviceId: 1, createDevice, restoreDevice,
+    operation: device => device.send()
+  });
+  assert.equal(output, "ciphertext");
+  assert.deepEqual((await vault.read()).state, { counter: 1, ratchet: "advanced" });
+
+  await runAtomicSignalOperation({
+    vault, name: "local-user", deviceId: 1, createDevice, restoreDevice,
+    operation: device => device.send()
+  });
+  assert.deepEqual((await vault.read()).state, { counter: 2, ratchet: "advanced" });
+  vault.close();
+});
+
+test("does not commit or return output when a Signal operation fails", async () => {
+  const vault = await openSignalVault({ accountId: "atomic-failure", deviceId: "browser-a", indexedDBImpl: indexedDB, cryptoImpl });
+  const createDevice = async () => ({
+    exportState() { return JSON.stringify({ counter: 0 }); }
+  });
+  await assert.rejects(() => runAtomicSignalOperation({
+    vault, name: "local-user", deviceId: 1, createDevice,
+    restoreDevice: () => { throw new Error("should not restore"); },
+    operation: async () => { throw new Error("decrypt failed"); }
+  }), /decrypt failed/);
+  assert.deepEqual(await vault.read(), { revision: 0, state: null });
+  vault.close();
 });
