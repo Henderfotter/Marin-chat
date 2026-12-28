@@ -1,0 +1,38 @@
+# Bridge API contract (implementation target)
+
+The browser must receive opaque handles and ciphertexts only. It must never
+receive private identity keys, signed-prekey private keys, one-time-prekey
+private keys, KEM decapsulation keys, root keys, chain keys, or message keys.
+
+## Required operations
+
+- `create_identity()` — create and persist a device identity in the local
+  protected store.
+- `publish_prekey_bundle()` — create signed EC prekey, signed PQ KEM prekey,
+  and a replenishable one-time EC prekey batch.
+- `verify_prekey_bundle(bundle, trusted_device_identity)` — validate
+  signatures, identity binding, suite/version, expiry, and key encodings.
+- `begin_session(peer_device, bundle)` — perform PQXDH and return only the
+  serialized initial message plus an opaque local session handle.
+- `accept_session(initial_message)` — validate and derive the matching
+  session from local private prekeys; consume a one-time prekey exactly once.
+- `encrypt(session_handle, plaintext, associated_data)` — ratchet and return
+  authenticated ciphertext plus a state version.
+- `decrypt(session_handle, envelope, associated_data)` — authenticate,
+  reject replay/downgrade, ratchet, and return plaintext only after the new
+  state is durably committed.
+- `export_encrypted_state()` / `restore_encrypted_state()` — versioned,
+  authenticated local backup; never export plaintext key material.
+
+## Non-negotiable invariants
+
+- Session identity is a pair of device IDs, not a WordPress user ID alone.
+- Each browser/device pair has an independent session and ratchet state.
+- The server is an untrusted mailbox and key directory, not a source of
+  authoritative plaintext or trusted key state.
+- No downgrade from PQXDH to legacy sessions without an explicit,
+  authenticated, user-visible migration decision.
+- A failed authentication must not advance or partially persist ratchet state.
+- Burn-on-read and message deletion are application-layer lifecycle controls;
+  they do not replace cryptographic erasure or protect screenshots/compromised
+  endpoints.
