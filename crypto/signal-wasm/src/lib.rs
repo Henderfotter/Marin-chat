@@ -1,8 +1,8 @@
 //! Narrow WebAssembly adapter around Signal's pinned protocol implementation.
 //!
-//! This is an integration milestone, not production storage. Protocol state is
-//! held in memory and is lost on reload. Do not route live chats through it until
-//! the IndexedDB-backed stores and browser acceptance tests are complete.
+//! Experimental Signal bridge. Protocol records can be snapshotted and restored;
+//! the browser vault must encrypt and atomically commit each snapshot. This is not
+//! yet wired into the WordPress chat path or validated across independent browsers.
 
 use std::{collections::HashMap, time::SystemTime};
 use async_trait::async_trait;
@@ -398,6 +398,7 @@ impl libsignal_protocol::KyberPreKeyStore for DurableKyberPreKeyStore {
     }
 }
 
+#[wasm_bindgen]
 impl SignalDevice {
     /// Serialize every private Signal record for immediate encryption by the browser vault.
     /// Callers must not store or transmit this plaintext JSON.
