@@ -100,6 +100,7 @@ pub struct SignalDevice {
     signed_pre_key_store: DurableSignedPreKeyStore,
     kyber_pre_key_store: DurableKyberPreKeyStore,
     public_bundle: BundleWire,
+    next_prekey_id: u32,
 }
 
 #[wasm_bindgen]
@@ -164,11 +165,32 @@ impl SignalDevice {
             kyber_prekey_signature: kyber_signature.into_vec(),
         };
 
-        Ok(SignalDevice { name, device_id, registration_id, identity_store, session_store, pre_key_store, signed_pre_key_store, kyber_pre_key_store, public_bundle })
+        Ok(SignalDevice { name, device_id, registration_id, identity_store, session_store, pre_key_store, signed_pre_key_store, kyber_pre_key_store, public_bundle, next_prekey_id: ONE_TIME_PREKEY_ID + 1 })
     }
 
     /// Exports public keys and signatures only; never private key material.
     pub fn public_prekey_bundle(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.public_bundle).map_err(js_error)
+    }
+
+    /// Rotate the published one-time prekey while retaining a bounded window of
+    /// older private prekeys so already-claimed bundles can still arrive.
+    /// The caller must publish the returned bundle to the authenticated directory.
+    #[wasm_bindgen(js_name = refreshPreKeyBundle)]
+    pub async fn refresh_prekey_bundle(&mut self) -> Result<String, JsValue> {
+        let id = self.next_prekey_id;
+        let next = id.checked_add(1).ok_or_else(|| JsValue::from_str("One-time prekey ID space exhausted"))?;
+        let mut csprng = rng();
+        let pair = libsignal_protocol::KeyPair::generate(&mut csprng);
+        let record = PreKeyRecord::new(PreKeyId::from(id), &pair);
+        self.pre_key_store.save_pre_key(PreKeyId::from(id), &record).await.map_err(js_error)?;
+        self.public_bundle.one_time_prekey_id = id;
+        self.public_bundle.one_time_prekey_public = pair.public_key.serialize().into_vec();
+        self.next_prekey_id = next;
+        // Keep a bounded overlap for bundles claimed just before rotation. Signal
+        // removes a prekey after successful first-message decryption.
+        let minimum = next.saturating_sub(100);
+        self.pre_key_store.records.retain(|key_id, _| *key_id >= minimum);
         serde_json::to_string(&self.public_bundle).map_err(js_error)
     }
 
@@ -295,6 +317,7 @@ struct DurableSnapshot {
     signed_prekeys: HashMap<u32, Vec<u8>>,
     kyber_prekeys: HashMap<u32, Vec<u8>>,
     kyber_replays: HashMap<String, Vec<Vec<u8>>>,
+    next_prekey_id: u32,
 }
 
 fn address_key(address: &ProtocolAddress) -> String {
@@ -404,8 +427,9 @@ impl SignalDevice {
     #[wasm_bindgen(js_name = exportState)]
     pub fn export_state(&self) -> Result<String, JsValue> {
         let snapshot = DurableSnapshot {
-            schema: 1,
+            schema: 2,
             public_bundle: self.public_bundle.clone(),
+            next_prekey_id: self.next_prekey_id,
             identity: self.identity_store.snapshot(),
             sessions: self.session_store.records.clone(),
             prekeys: self.pre_key_store.records.clone(),
@@ -422,7 +446,7 @@ impl SignalDevice {
     pub fn restore_state(name: String, device_id: u32, state_json: String) -> Result<SignalDevice, JsValue> {
         let _ = address(name.clone(), device_id)?;
         let snapshot: DurableSnapshot = serde_json::from_str(&state_json).map_err(js_error)?;
-        if snapshot.schema != 1 { return Err(JsValue::from_str("Unsupported Signal snapshot schema")); }
+        if snapshot.schema != 2 { return Err(JsValue::from_str("Unsupported Signal snapshot schema")); }
         let identity_store = DurableIdentityStore::restore(snapshot.identity)?;
         let registration_id = identity_store.registration_id;
         Ok(SignalDevice {
@@ -432,6 +456,7 @@ impl SignalDevice {
             signed_pre_key_store: DurableSignedPreKeyStore { records: snapshot.signed_prekeys },
             kyber_pre_key_store: DurableKyberPreKeyStore { records: snapshot.kyber_prekeys, replayed_base_keys: snapshot.kyber_replays },
             public_bundle: snapshot.public_bundle,
+            next_prekey_id: snapshot.next_prekey_id,
         })
     }
 }
