@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { indexedDB } from "fake-indexeddb";
 import { webcrypto } from "node:crypto";
-import { openSignalVault, runAtomicSignalOperation } from "./signal-vault.js";
+import { openSignalVault, runAtomicSignalOperation, createSignalDeviceAdapter } from "./signal-vault.js";
 
 const cryptoImpl = {
   subtle: webcrypto.subtle,
@@ -85,4 +85,17 @@ test("does not commit or return output when a Signal operation fails", async () 
   }), /decrypt failed/);
   assert.deepEqual(await vault.read(), { revision: 0, state: null });
   vault.close();
+});
+
+
+test("adapts wasm-bindgen SignalDevice exports to the vault operation runner", async () => {
+  class FakeSignalDevice {
+    static async create(name, id) { return { name, id, exportState: () => "{}" }; }
+    static restoreState(name, id, snapshot) { return { name, id, snapshot, exportState: () => "{}" }; }
+  }
+  const adapter = createSignalDeviceAdapter(FakeSignalDevice);
+  assert.equal((await adapter.createDevice("alice", 7)).name, "alice");
+  assert.deepEqual(adapter.restoreDevice("bob", 9, "{}"), {
+    name: "bob", id: 9, snapshot: "{}", exportState: FakeSignalDevice.restoreState("bob",9,"{}").exportState
+  });
 });
