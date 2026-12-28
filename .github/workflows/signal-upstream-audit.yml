@@ -1,0 +1,55 @@
+name: Signal upstream integration audit
+
+on:
+  pull_request:
+    paths:
+      - "crypto/signal/**"
+      - ".github/workflows/signal-upstream-audit.yml"
+  push:
+    branches:
+      - "feature/signal-pqxdh-bridge"
+    paths:
+      - "crypto/signal/**"
+      - ".github/workflows/signal-upstream-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-pinned-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Marin Chat
+        uses: actions/checkout@v4
+
+      - name: Read and validate upstream pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          source crypto/signal/UPSTREAM.lock
+          test "$repository" = "https://github.com/signalapp/libsignal"
+          test "$commit" = "8e12b1526f34313ca1d5a59dcea355e47caecde8"
+          test "$license" = "AGPL-3.0-only"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned Signal source
+        uses: actions/checkout@v4
+        with:
+          repository: signalapp/libsignal
+          ref: ${{ steps.pin.outputs.commit }}
+          path: .upstream/libsignal
+          persist-credentials: false
+
+      - name: Verify the exact PQXDH source and licensing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s .upstream/libsignal/LICENSE
+          test -s .upstream/libsignal/rust/protocol/src/pqxdh.rs
+          grep -q 'pub(crate) struct Pqxdh' .upstream/libsignal/rust/protocol/src/pqxdh.rs
+          grep -q 'fn pqxdh_initiate' .upstream/libsignal/rust/protocol/src/pqxdh.rs
+          grep -q 'fn pqxdh_accept' .upstream/libsignal/rust/protocol/src/pqxdh.rs
+          grep -q 'pub mod pqxdh;' .upstream/libsignal/rust/protocol/src/lib.rs
+          echo "Pinned PQXDH source verified. This job does not claim that the browser bridge or full ratchet is implemented."
