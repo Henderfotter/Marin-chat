@@ -25,8 +25,7 @@ type ProtocolResult<T> = std::result::Result<T, libsignal_protocol::SignalProtoc
 const KYBER_PREKEY_ID: u32 = 1;
 const ONE_TIME_PREKEY_ID: u32 = 1;
 
-#[derive(Serialize, Deserialize)]
-#[derive(Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 struct BundleWire {
     protocol: String,
     registration_id: u32,
