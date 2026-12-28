@@ -12,10 +12,11 @@ private keys, KEM decapsulation keys, root keys, chain keys, or message keys.
   and a replenishable one-time EC prekey batch.
 - `verify_prekey_bundle(bundle, trusted_device_identity)` — validate
   signatures, identity binding, suite/version, expiry, and key encodings.
-- `begin_session(peer_device, bundle)` — perform PQXDH and return only the
-  serialized initial message plus an opaque local session handle.
-- `accept_session(initial_message)` — validate and derive the matching
-  session from local private prekeys; consume a one-time prekey exactly once.
+- `begin_session(peer_device, bundle)` — call Signal's public
+  `initiate_session` with the peer's authenticated pre-key bundle; return
+  only the serialized initial pre-key message and opaque local state.
+- `accept_session(initial_message)` — call Signal's public pre-key decrypt
+  path using local private prekeys; consume the one-time prekey exactly once.
 - `encrypt(session_handle, plaintext, associated_data)` — ratchet and return
   authenticated ciphertext plus a state version.
 - `decrypt(session_handle, envelope, associated_data)` — authenticate,
