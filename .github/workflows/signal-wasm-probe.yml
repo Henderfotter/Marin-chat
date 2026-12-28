@@ -1,0 +1,38 @@
+name: Signal WASM feasibility probe
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crypto/signal-wasm-probe/**'
+      - 'crypto/signal/UPSTREAM.lock'
+      - '.github/workflows/signal-wasm-probe.yml'
+  push:
+    branches:
+      - 'feature/signal-pqxdh-bridge'
+    paths:
+      - 'crypto/signal-wasm-probe/**'
+      - 'crypto/signal/UPSTREAM.lock'
+      - '.github/workflows/signal-wasm-probe.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  wasm-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: signalapp/libsignal
+          ref: 8e12b1526f34313ca1d5a59dcea355e47caecde8
+          path: signal-libsignal
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake make protobuf-compiler libprotobuf-dev python3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Compile public Signal PQXDH/session API for WebAssembly
+        run: cargo check --manifest-path crypto/signal-wasm-probe/Cargo.toml --target wasm32-unknown-unknown
