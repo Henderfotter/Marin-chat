@@ -511,6 +511,27 @@ mod tests {
     }
 
     #[test]
+    fn one_time_prekey_rotation_survives_snapshot_restore() {
+        futures::executor::block_on(async {
+            let mut device = SignalDevice::create("rotation-test".into(), 7).await.unwrap();
+            let initial: serde_json::Value = serde_json::from_str(&device.public_prekey_bundle().unwrap()).unwrap();
+            assert_eq!(initial["one_time_prekey_id"].as_u64(), Some(1));
+
+            let rotated: serde_json::Value = serde_json::from_str(&device.refresh_prekey_bundle().await.unwrap()).unwrap();
+            assert_eq!(rotated["one_time_prekey_id"].as_u64(), Some(2));
+            assert_ne!(initial["one_time_prekey_public"], rotated["one_time_prekey_public"]);
+            assert!(device.pre_key_store.records.contains_key(&1));
+            assert!(device.pre_key_store.records.contains_key(&2));
+
+            let snapshot = device.export_state().unwrap();
+            let mut restored = SignalDevice::restore_state("rotation-test".into(), 7, snapshot).unwrap();
+            let after_restore: serde_json::Value = serde_json::from_str(&restored.refresh_prekey_bundle().await.unwrap()).unwrap();
+            assert_eq!(after_restore["one_time_prekey_id"].as_u64(), Some(3));
+            assert!(restored.pre_key_store.records.contains_key(&3));
+        });
+    }
+
+    #[test]
     fn two_devices_complete_pqxdh_and_ratchet_roundtrip() {
         futures::executor::block_on(async {
             let mut alice = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1).await.unwrap();
