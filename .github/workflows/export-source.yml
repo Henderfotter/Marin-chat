@@ -1,8 +1,9 @@
-name: Export Marin Chat source for maintenance
+name: Export and inspect Marin Chat source
 on:
   push:
     paths:
       - ".github/workflows/export-source.yml"
+      - "marin-chat-0_13_0-source.zip"
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,14 +13,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract source archive
+      - name: Validate and extract source archive
         run: |
+          set -euo pipefail
+          unzip -t marin-chat-0_13_0-source.zip
           mkdir -p exported
           unzip -q marin-chat-0_13_0-source.zip -d exported
           test -f exported/marin-chat/marin-chat.php
+      - name: Set up PHP for source validation
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          tools: none
+      - name: Lint every PHP source file
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find exported/marin-chat -type f -name '*.php' -print0)
+          test "${#files[@]}" -gt 0
+          for file in "${files[@]}"; do php -l "$file"; done
+          echo "PHP_FILES=${#files[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Inventory plugin integration points
+        run: |
+          set -euo pipefail
+          {
+            echo "## Marin Chat source inventory"
+            echo
+            echo "### PHP files"
+            find exported/marin-chat -type f -name '*.php' -printf '%P\n' | sort
+            echo
+            echo "### Browser assets"
+            find exported/marin-chat -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.css' \) -printf '%P\n' | sort
+            echo
+            echo "### Candidate integration hooks"
+            grep -RInE --include='*.php' --include='*.js' --include='*.mjs' \
+              'register_rest_route|wp_ajax_|wp_enqueue_script|wp_localize_script|add_action\(|add_filter\(|fetch\(|XMLHttpRequest|WebSocket|decrypt|encrypt|prekey|device' \
+              exported/marin-chat | head -n 300 || true
+          } | tee source-inventory.txt
+          cat source-inventory.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: marin-chat-source-tree
-          path: exported/
+          path: |
+            exported/
+            source-inventory.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7

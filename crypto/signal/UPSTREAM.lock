@@ -1,0 +1,7 @@
+# Audited upstream dependency pin for the Signal protocol integration.
+# Do not replace with a floating branch or tag.
+repository=https://github.com/signalapp/libsignal
+commit=8e12b1526f34313ca1d5a59dcea355e47caecde8
+license=AGPL-3.0-only
+protocol_crate=rust/protocol
+pqxdh_module=rust/protocol/src/pqxdh.rs
