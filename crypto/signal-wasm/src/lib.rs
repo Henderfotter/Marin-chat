@@ -154,6 +154,15 @@ impl SignalDevice {
     /// Establish a PQXDH session from a peer's signed prekey bundle.
     pub async fn begin_session(&mut self, peer_name: String, peer_device_id: u32, bundle_json: String) -> Result<(), JsValue> {
         let wire: BundleWire = serde_json::from_str(&bundle_json).map_err(js_error)?;
+        // The routing address is supplied separately by the caller. Bind it to the
+        // signed bundle metadata so a bundle for another device cannot be installed
+        // under this peer address by an accidental/malicious caller mismatch.
+        if wire.device_id != peer_device_id {
+            return Err(JsValue::from_str("Prekey bundle device ID does not match peer address"));
+        }
+        if !(1..=16380).contains(&wire.registration_id) {
+            return Err(JsValue::from_str("Invalid Signal registration ID in prekey bundle"));
+        }
         let bundle = build_bundle(wire)?;
         let peer = address(peer_name, peer_device_id)?;
         let local = address(self.name.clone(), self.device_id)?;
@@ -234,6 +243,21 @@ impl SignalDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_bundle_routed_to_a_different_device_id() {
+        futures::executor::block_on(async {
+            let mut alice = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1).await.unwrap();
+            let bob = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1).await.unwrap();
+            let bundle = bob.public_prekey_bundle().unwrap();
+            let result = alice.begin_session(
+                "04899A85-4C9E-44CC-8428-A02AB69335F2".into(),
+                2,
+                bundle,
+            ).await;
+            assert!(result.is_err());
+        });
+    }
 
     #[test]
     fn two_devices_complete_pqxdh_and_ratchet_roundtrip() {
