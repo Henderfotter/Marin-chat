@@ -245,14 +245,14 @@ mod tests {
     #[test]
     fn two_devices_complete_pqxdh_and_ratchet_roundtrip() {
         futures::executor::block_on(async {
-            let mut alice = SignalDevice::create("alice-test".into(), 1).await.unwrap();
-            let mut bob = SignalDevice::create("bob-test".into(), 1).await.unwrap();
+            let mut alice = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1).await.unwrap();
+            let mut bob = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1).await.unwrap();
 
             let bob_bundle = bob.public_prekey_bundle().unwrap();
-            alice.begin_session("bob-test".into(), 1, bob_bundle).await.unwrap();
+            alice.begin_session("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, bob_bundle).await.unwrap();
 
             let first = alice.encrypt("bob-test".into(), 1, "hello from alice".into()).await.unwrap();
-            let received = bob.decrypt("alice-test".into(), 1, first).await.unwrap();
+            let received = bob.decrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, first).await.unwrap();
             assert_eq!(received, "hello from alice");
 
             let reply = bob.encrypt("alice-test".into(), 1, "hello from bob".into()).await.unwrap();
