@@ -101,6 +101,8 @@ pub struct SignalDevice {
     kyber_pre_key_store: DurableKyberPreKeyStore,
     public_bundle: BundleWire,
     next_prekey_id: u32,
+    next_signed_prekey_id: u32,
+    next_kyber_prekey_id: u32,
 }
 
 #[wasm_bindgen]
@@ -165,7 +167,7 @@ impl SignalDevice {
             kyber_prekey_signature: kyber_signature.into_vec(),
         };
 
-        Ok(SignalDevice { name, device_id, registration_id, identity_store, session_store, pre_key_store, signed_pre_key_store, kyber_pre_key_store, public_bundle, next_prekey_id: ONE_TIME_PREKEY_ID + 1 })
+        Ok(SignalDevice { name, device_id, registration_id, identity_store, session_store, pre_key_store, signed_pre_key_store, kyber_pre_key_store, public_bundle, next_prekey_id: ONE_TIME_PREKEY_ID + 1, next_signed_prekey_id: SIGNED_PREKEY_ID + 1, next_kyber_prekey_id: KYBER_PREKEY_ID + 1 })
     }
 
     /// Exports public keys and signatures only; never private key material.
@@ -180,17 +182,49 @@ impl SignalDevice {
     pub async fn refresh_prekey_bundle(&mut self) -> Result<String, JsValue> {
         let id = self.next_prekey_id;
         let next = id.checked_add(1).ok_or_else(|| JsValue::from_str("One-time prekey ID space exhausted"))?;
+        let signed_id = self.next_signed_prekey_id;
+        let next_signed = signed_id.checked_add(1).ok_or_else(|| JsValue::from_str("Signed prekey ID space exhausted"))?;
+        let kyber_id = self.next_kyber_prekey_id;
+        let next_kyber = kyber_id.checked_add(1).ok_or_else(|| JsValue::from_str("Kyber prekey ID space exhausted"))?;
         let mut csprng = rng();
+
         let pair = libsignal_protocol::KeyPair::generate(&mut csprng);
         let record = PreKeyRecord::new(PreKeyId::from(id), &pair);
         self.pre_key_store.save_pre_key(PreKeyId::from(id), &record).await.map_err(js_error)?;
         self.public_bundle.one_time_prekey_id = id;
         self.public_bundle.one_time_prekey_public = pair.public_key.serialize().into_vec();
+
+        let signed_pair = libsignal_protocol::KeyPair::generate(&mut csprng);
+        let signed_signature = self.identity_store.key_pair.private_key()
+            .calculate_signature(&signed_pair.public_key.serialize(), &mut csprng).map_err(js_error)?;
+        let signed_record = SignedPreKeyRecord::new(
+            SignedPreKeyId::from(signed_id), Timestamp::try_from(SystemTime::now()).map_err(js_error)?,
+            &signed_pair, &signed_signature,
+        );
+        self.signed_pre_key_store.save_signed_pre_key(SignedPreKeyId::from(signed_id), &signed_record).await.map_err(js_error)?;
+        self.public_bundle.signed_prekey_id = signed_id;
+        self.public_bundle.signed_prekey_public = signed_pair.public_key.serialize().into_vec();
+        self.public_bundle.signed_prekey_signature = signed_signature.into_vec();
+
+        let kyber_pair = kem::KeyPair::generate(kem::KeyType::MLKEM1024, &mut csprng);
+        let kyber_signature = self.identity_store.key_pair.private_key()
+            .calculate_signature(&kyber_pair.public_key.serialize(), &mut csprng).map_err(js_error)?;
+        let kyber_record = KyberPreKeyRecord::new(
+            KyberPreKeyId::from(kyber_id), Timestamp::try_from(SystemTime::now()).map_err(js_error)?,
+            &kyber_pair, &kyber_signature,
+        );
+        self.kyber_pre_key_store.save_kyber_pre_key(KyberPreKeyId::from(kyber_id), &kyber_record).await.map_err(js_error)?;
+        self.public_bundle.kyber_prekey_id = kyber_id;
+        self.public_bundle.kyber_prekey_public = kyber_pair.public_key.serialize().into_vec();
+        self.public_bundle.kyber_prekey_signature = kyber_signature.into_vec();
+
         self.next_prekey_id = next;
-        // Keep a bounded overlap for bundles claimed just before rotation. Signal
-        // removes a prekey after successful first-message decryption.
-        let minimum = next.saturating_sub(100);
-        self.pre_key_store.records.retain(|key_id, _| *key_id >= minimum);
+        self.next_signed_prekey_id = next_signed;
+        self.next_kyber_prekey_id = next_kyber;
+        // Retain a bounded overlap so bundles claimed just before rotation remain usable.
+        self.pre_key_store.records.retain(|key_id, _| *key_id >= next.saturating_sub(100));
+        self.signed_pre_key_store.records.retain(|key_id, _| *key_id >= next_signed.saturating_sub(100));
+        self.kyber_pre_key_store.records.retain(|key_id, _| *key_id >= next_kyber.saturating_sub(100));
         serde_json::to_string(&self.public_bundle).map_err(js_error)
     }
 
@@ -318,6 +352,8 @@ struct DurableSnapshot {
     kyber_prekeys: HashMap<u32, Vec<u8>>,
     kyber_replays: HashMap<String, Vec<Vec<u8>>>,
     next_prekey_id: u32,
+    next_signed_prekey_id: u32,
+    next_kyber_prekey_id: u32,
 }
 
 fn address_key(address: &ProtocolAddress) -> String {
@@ -427,9 +463,11 @@ impl SignalDevice {
     #[wasm_bindgen(js_name = exportState)]
     pub fn export_state(&self) -> Result<String, JsValue> {
         let snapshot = DurableSnapshot {
-            schema: 2,
+            schema: 3,
             public_bundle: self.public_bundle.clone(),
             next_prekey_id: self.next_prekey_id,
+            next_signed_prekey_id: self.next_signed_prekey_id,
+            next_kyber_prekey_id: self.next_kyber_prekey_id,
             identity: self.identity_store.snapshot(),
             sessions: self.session_store.records.clone(),
             prekeys: self.pre_key_store.records.clone(),
@@ -446,7 +484,7 @@ impl SignalDevice {
     pub fn restore_state(name: String, device_id: u32, state_json: String) -> Result<SignalDevice, JsValue> {
         let _ = address(name.clone(), device_id)?;
         let snapshot: DurableSnapshot = serde_json::from_str(&state_json).map_err(js_error)?;
-        if snapshot.schema != 2 { return Err(JsValue::from_str("Unsupported Signal snapshot schema")); }
+        if snapshot.schema != 3 { return Err(JsValue::from_str("Unsupported Signal snapshot schema")); }
         let identity_store = DurableIdentityStore::restore(snapshot.identity)?;
         let registration_id = identity_store.registration_id;
         Ok(SignalDevice {
@@ -457,6 +495,8 @@ impl SignalDevice {
             kyber_pre_key_store: DurableKyberPreKeyStore { records: snapshot.kyber_prekeys, replayed_base_keys: snapshot.kyber_replays },
             public_bundle: snapshot.public_bundle,
             next_prekey_id: snapshot.next_prekey_id,
+            next_signed_prekey_id: snapshot.next_signed_prekey_id,
+            next_kyber_prekey_id: snapshot.next_kyber_prekey_id,
         })
     }
 }
@@ -519,14 +559,24 @@ mod tests {
 
             let rotated: serde_json::Value = serde_json::from_str(&device.refresh_prekey_bundle().await.unwrap()).unwrap();
             assert_eq!(rotated["one_time_prekey_id"].as_u64(), Some(2));
+            assert_eq!(rotated["signed_prekey_id"].as_u64(), Some(2));
+            assert_eq!(rotated["kyber_prekey_id"].as_u64(), Some(2));
             assert_ne!(initial["one_time_prekey_public"], rotated["one_time_prekey_public"]);
+            assert_ne!(initial["signed_prekey_public"], rotated["signed_prekey_public"]);
+            assert_ne!(initial["kyber_prekey_public"], rotated["kyber_prekey_public"]);
             assert!(device.pre_key_store.records.contains_key(&1));
             assert!(device.pre_key_store.records.contains_key(&2));
+            assert!(device.signed_pre_key_store.records.contains_key(&1));
+            assert!(device.signed_pre_key_store.records.contains_key(&2));
+            assert!(device.kyber_pre_key_store.records.contains_key(&1));
+            assert!(device.kyber_pre_key_store.records.contains_key(&2));
 
             let snapshot = device.export_state().unwrap();
             let mut restored = SignalDevice::restore_state("rotation-test".into(), 7, snapshot).unwrap();
             let after_restore: serde_json::Value = serde_json::from_str(&restored.refresh_prekey_bundle().await.unwrap()).unwrap();
             assert_eq!(after_restore["one_time_prekey_id"].as_u64(), Some(3));
+            assert_eq!(after_restore["signed_prekey_id"].as_u64(), Some(3));
+            assert_eq!(after_restore["kyber_prekey_id"].as_u64(), Some(3));
             assert!(restored.pre_key_store.records.contains_key(&3));
         });
     }
