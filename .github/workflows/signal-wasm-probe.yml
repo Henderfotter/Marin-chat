@@ -35,4 +35,6 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Compile public Signal PQXDH/session API for WebAssembly
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
         run: cargo check --manifest-path crypto/signal-wasm-probe/Cargo.toml --target wasm32-unknown-unknown
