@@ -608,6 +608,28 @@ mod tests {
     }
 
     #[test]
+    fn pooled_one_time_prekey_completes_pqxdh_handshake() {
+        futures::executor::block_on(async {
+            let alice_name = "pool-alice".to_string();
+            let bob_name = "pool-bob".to_string();
+            let mut alice = SignalDevice::create(alice_name.clone(), 1).await.unwrap();
+            let mut bob = SignalDevice::create(bob_name.clone(), 1).await.unwrap();
+            let pool_json = bob.generate_one_time_prekey_pool(20).await.unwrap();
+            let pool: Vec<OneTimePrekeyWire> = serde_json::from_str(&pool_json).unwrap();
+            let selected = pool.last().unwrap();
+
+            let mut wire: BundleWire = serde_json::from_str(&bob.public_prekey_bundle().unwrap()).unwrap();
+            wire.one_time_prekey_id = selected.id;
+            wire.one_time_prekey_public = selected.public_key.clone();
+            alice.begin_session(bob_name.clone(), 1, serde_json::to_string(&wire).unwrap()).await.unwrap();
+
+            let ciphertext = alice.encrypt(&bob_name, 1, "pooled-prekey-message".into()).await.unwrap();
+            let plaintext = bob.decrypt(&alice_name, 1, ciphertext).await.unwrap();
+            assert_eq!(plaintext, "pooled-prekey-message");
+        });
+    }
+
+    #[test]
     fn one_time_prekey_rotation_survives_snapshot_restore() {
         futures::executor::block_on(async {
             let mut device = SignalDevice::create("rotation-test".into(), 7).await.unwrap();
