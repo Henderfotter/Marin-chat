@@ -42,6 +42,12 @@ struct BundleWire {
 }
 
 #[derive(Serialize, Deserialize)]
+struct OneTimePrekeyWire {
+    id: u32,
+    public_key: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct CipherWire {
     protocol: String,
     message_type: String,
@@ -173,6 +179,37 @@ impl SignalDevice {
     /// Exports public keys and signatures only; never private key material.
     pub fn public_prekey_bundle(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.public_bundle).map_err(js_error)
+    }
+
+    /// Generate a batch of EC one-time prekeys for the server-side public pool.
+    /// Private records remain in the encrypted local snapshot; only public bytes leave WASM.
+    #[wasm_bindgen(js_name = generateOneTimePrekeyPool)]
+    pub async fn generate_one_time_prekey_pool(&mut self, count: u32) -> Result<String, JsValue> {
+        if !(1..=100).contains(&count) {
+            return Err(JsValue::from_str("One-time prekey pool size must be between 1 and 100"));
+        }
+        let mut pool = Vec::with_capacity(count as usize);
+        pool.push(OneTimePrekeyWire {
+            id: self.public_bundle.one_time_prekey_id,
+            public_key: self.public_bundle.one_time_prekey_public.clone(),
+        });
+        let mut csprng = rng();
+        for _ in 1..count {
+            let id = self.next_prekey_id;
+            self.next_prekey_id = id.checked_add(1)
+                .ok_or_else(|| JsValue::from_str("One-time prekey ID space exhausted"))?;
+            let pair = libsignal_protocol::KeyPair::generate(&mut csprng);
+            let record = PreKeyRecord::new(PreKeyId::from(id), &pair);
+            self.pre_key_store.save_pre_key(PreKeyId::from(id), &record).await.map_err(js_error)?;
+            pool.push(OneTimePrekeyWire {
+                id,
+                public_key: pair.public_key.serialize().into_vec(),
+            });
+        }
+        // Keep a generous overlap for keys that were published but not yet claimed.
+        let minimum = self.next_prekey_id.saturating_sub(2000);
+        self.pre_key_store.records.retain(|key_id, _| *key_id >= minimum);
+        serde_json::to_string(&pool).map_err(js_error)
     }
 
     /// Rotate the published one-time prekey while retaining a bounded window of
