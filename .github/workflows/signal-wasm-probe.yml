@@ -1,9 +1,10 @@
-name: Signal WASM feasibility probe
+name: Signal WASM adapter build and protocol tests
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'crypto/signal-wasm/**'
       - 'crypto/signal-wasm-probe/**'
       - 'crypto/signal/UPSTREAM.lock'
       - '.github/workflows/signal-wasm-probe.yml'
@@ -11,6 +12,7 @@ on:
     branches:
       - 'feature/signal-pqxdh-bridge'
     paths:
+      - 'crypto/signal-wasm/**'
       - 'crypto/signal-wasm-probe/**'
       - 'crypto/signal/UPSTREAM.lock'
       - '.github/workflows/signal-wasm-probe.yml'
@@ -19,7 +21,7 @@ permissions:
   contents: read
 
 jobs:
-  wasm-compile:
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +36,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - name: Compile public Signal PQXDH/session API for WebAssembly
+      - name: Check pinned upstream protocol crate for WebAssembly
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
         run: cargo check --manifest-path crypto/signal-wasm-probe/Cargo.toml --target wasm32-unknown-unknown
+      - name: Compile Marin Signal adapter for WebAssembly
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
+        run: cargo check --manifest-path crypto/signal-wasm/Cargo.toml --target wasm32-unknown-unknown
+      - name: Run two-device PQXDH and ratchet roundtrip test
+        run: cargo test --manifest-path crypto/signal-wasm/Cargo.toml --lib
