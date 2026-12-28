@@ -51,8 +51,9 @@ function aadFor(scope, revision) {
 async function getOrCreateKey(db, scope, cryptoImpl = globalThis.crypto) {
   if (!cryptoImpl?.subtle) throw new Error("WebCrypto is unavailable; refusing plaintext storage");
   const readTx = db.transaction(KEY_STORE, "readonly");
+  const readDone = transactionDone(readTx);
   const existing = await requestResult(readTx.objectStore(KEY_STORE).get(scope));
-  await transactionDone(readTx);
+  await readDone;
   if (existing) {
     if (existing.type !== "secret" || existing.algorithm?.name !== "AES-GCM" || existing.extractable !== false) {
       throw new Error("Stored vault key is invalid; refusing to replace it automatically");
@@ -65,10 +66,11 @@ async function getOrCreateKey(db, scope, cryptoImpl = globalThis.crypto) {
   );
   // Recheck inside a write transaction to avoid two first-open tabs overwriting keys.
   const tx = db.transaction(KEY_STORE, "readwrite");
+  const done = transactionDone(tx);
   const store = tx.objectStore(KEY_STORE);
   const current = await requestResult(store.get(scope));
   if (!current) store.add(generated, scope);
-  await transactionDone(tx);
+  await done;
   if (current) return current;
   return generated;
 }
@@ -83,8 +85,9 @@ export async function openSignalVault({ accountId, deviceId, indexedDBImpl, cryp
   async function read() {
     if (closed) throw new Error("Signal vault is closed");
     const tx = db.transaction(STATE_STORE, "readonly");
+    const done = transactionDone(tx);
     const row = await requestResult(tx.objectStore(STATE_STORE).get(scope));
-    await transactionDone(tx);
+    await done;
     if (!row) return { revision: 0, state: null };
     if (row.schema !== SCHEMA_VERSION || !Number.isSafeInteger(row.revision) || row.revision < 1) {
       throw new Error("Unsupported or corrupt Signal vault record");
@@ -113,16 +116,17 @@ export async function openSignalVault({ accountId, deviceId, indexedDBImpl, cryp
       encoded
     );
     const tx = db.transaction(STATE_STORE, "readwrite");
+    const done = transactionDone(tx);
     const store = tx.objectStore(STATE_STORE);
     const current = await requestResult(store.get(scope));
     const actualRevision = current?.revision || 0;
     if (actualRevision !== expectedRevision) {
       tx.abort();
-      try { await transactionDone(tx); } catch (_) {}
+      try { await done; } catch (_) {}
       throw new Error("Signal vault revision conflict; reload state before retrying");
     }
     store.put({ schema: SCHEMA_VERSION, revision: nextRevision, iv, ciphertext }, scope);
-    await transactionDone(tx);
+    await done;
     return nextRevision;
   }
 
