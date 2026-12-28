@@ -12,3 +12,6 @@ crate-type = ["rlib"]
 [dependencies]
 # CI checks out the exact pinned upstream source at this relative path.
 libsignal-protocol = { package = "libsignal-protocol", path = "../../signal-libsignal/rust/protocol" }
+# Signal's transitive getrandom 0.4 dependency needs its browser backend enabled
+# for wasm32-unknown-unknown. Feature unification activates this backend.
+getrandom = { version = "=0.4.4", features = ["wasm_js"] }
