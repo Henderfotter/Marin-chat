@@ -54,6 +54,16 @@ fn address(name: String, device_id: u32) -> Result<ProtocolAddress, JsValue> {
     Ok(ProtocolAddress::new(name, id))
 }
 
+fn validate_bundle_routing(wire: &BundleWire, peer_device_id: u32) -> Result<(), &'static str> {
+    if wire.device_id != peer_device_id {
+        return Err("Prekey bundle device ID does not match peer address");
+    }
+    if !(1..=16380).contains(&wire.registration_id) {
+        return Err("Invalid Signal registration ID in prekey bundle");
+    }
+    Ok(())
+}
+
 fn build_bundle(wire: BundleWire) -> Result<PreKeyBundle, JsValue> {
     if wire.protocol != "signal-pqxdh-v1" {
         return Err(JsValue::from_str("Unsupported or downgraded key bundle protocol"));
@@ -157,12 +167,7 @@ impl SignalDevice {
         // The routing address is supplied separately by the caller. Bind it to the
         // signed bundle metadata so a bundle for another device cannot be installed
         // under this peer address by an accidental/malicious caller mismatch.
-        if wire.device_id != peer_device_id {
-            return Err(JsValue::from_str("Prekey bundle device ID does not match peer address"));
-        }
-        if !(1..=16380).contains(&wire.registration_id) {
-            return Err(JsValue::from_str("Invalid Signal registration ID in prekey bundle"));
-        }
+        validate_bundle_routing(&wire, peer_device_id).map_err(JsValue::from_str)?;
         let bundle = build_bundle(wire)?;
         let peer = address(peer_name, peer_device_id)?;
         let local = address(self.name.clone(), self.device_id)?;
@@ -246,17 +251,46 @@ mod tests {
 
     #[test]
     fn rejects_bundle_routed_to_a_different_device_id() {
-        futures::executor::block_on(async {
-            let mut alice = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1).await.unwrap();
-            let bob = SignalDevice::create("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1).await.unwrap();
-            let bundle = bob.public_prekey_bundle().unwrap();
-            let result = alice.begin_session(
-                "04899A85-4C9E-44CC-8428-A02AB69335F2".into(),
-                2,
-                bundle,
-            ).await;
-            assert!(result.is_err());
-        });
+        let wire = BundleWire {
+            protocol: "signal-pqxdh-v1".into(),
+            registration_id: 1,
+            device_id: 1,
+            identity_key: vec![],
+            one_time_prekey_id: 1,
+            one_time_prekey_public: vec![],
+            signed_prekey_id: 1,
+            signed_prekey_public: vec![],
+            signed_prekey_signature: vec![],
+            kyber_prekey_id: 1,
+            kyber_prekey_public: vec![],
+            kyber_prekey_signature: vec![],
+        };
+        assert_eq!(
+            validate_bundle_routing(&wire, 2),
+            Err("Prekey bundle device ID does not match peer address")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_registration_id_before_bundle_decode() {
+        let wire = BundleWire {
+            protocol: "signal-pqxdh-v1".into(),
+            registration_id: 0,
+            device_id: 1,
+            identity_key: vec![],
+            one_time_prekey_id: 1,
+            one_time_prekey_public: vec![],
+            signed_prekey_id: 1,
+            signed_prekey_public: vec![],
+            signed_prekey_signature: vec![],
+            kyber_prekey_id: 1,
+            kyber_prekey_public: vec![],
+            kyber_prekey_signature: vec![],
+        };
+        assert_eq!(
+            validate_bundle_routing(&wire, 1),
+            Err("Invalid Signal registration ID in prekey bundle")
+        );
     }
 
     #[test]
