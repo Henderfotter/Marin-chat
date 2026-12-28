@@ -4,11 +4,12 @@
 //! held in memory and is lost on reload. Do not route live chats through it until
 //! the IndexedDB-backed stores and browser acceptance tests are complete.
 
-use std::time::SystemTime;
+use std::{collections::HashMap, time::SystemTime};
+use async_trait::async_trait;
 
 use libsignal_protocol::{
     CiphertextMessage, DeviceId, GenericSignedPreKey, IdentityKeyPair,
-    InMemSignalProtocolStore, KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle,
+    KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle,
     PreKeyId, PreKeyRecord, PreKeyStore, ProtocolAddress, PublicKey,
     SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore,
     KyberPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
@@ -91,7 +92,11 @@ pub struct SignalDevice {
     name: String,
     device_id: u32,
     registration_id: u32,
-    store: InMemSignalProtocolStore,
+    identity_store: DurableIdentityStore,
+    session_store: DurableSessionStore,
+    pre_key_store: DurablePreKeyStore,
+    signed_pre_key_store: DurableSignedPreKeyStore,
+    kyber_pre_key_store: DurableKyberPreKeyStore,
     public_bundle: BundleWire,
 }
 
@@ -103,7 +108,7 @@ impl SignalDevice {
         let mut csprng = rng();
         let identity = IdentityKeyPair::generate(&mut csprng);
         let registration_id = csprng.random_range(1..=16380_u32);
-        let mut store = InMemSignalProtocolStore::new(identity, registration_id).map_err(js_error)?;
+        let mut identity_store = DurableIdentityStore::new(identity, registration_id);
 
         let one_time_pair = libsignal_protocol::KeyPair::generate(&mut csprng);
         let one_time_record = PreKeyRecord::new(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_pair);
@@ -130,12 +135,16 @@ impl SignalDevice {
             &kyber_signature,
         );
 
-        // Save private prekeys in the local Rust store, never in JS or on the server.
-        store.pre_key_store.save_pre_key(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_record)
+        // Save private prekeys in the local Rust store, never on the server.
+        let mut session_store = DurableSessionStore::default();
+        let mut pre_key_store = DurablePreKeyStore::default();
+        let mut signed_pre_key_store = DurableSignedPreKeyStore::default();
+        let mut kyber_pre_key_store = DurableKyberPreKeyStore::default();
+        pre_key_store.save_pre_key(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_record)
             .await.map_err(js_error)?;
-        store.signed_pre_key_store.save_signed_pre_key(SignedPreKeyId::from(SIGNED_PREKEY_ID), &signed_record)
+        signed_pre_key_store.save_signed_pre_key(SignedPreKeyId::from(SIGNED_PREKEY_ID), &signed_record)
             .await.map_err(js_error)?;
-        store.kyber_pre_key_store.save_kyber_pre_key(KyberPreKeyId::from(KYBER_PREKEY_ID), &kyber_record)
+        kyber_pre_key_store.save_kyber_pre_key(KyberPreKeyId::from(KYBER_PREKEY_ID), &kyber_record)
             .await.map_err(js_error)?;
 
         let public_bundle = BundleWire {
@@ -153,7 +162,7 @@ impl SignalDevice {
             kyber_prekey_signature: kyber_signature.into_vec(),
         };
 
-        Ok(SignalDevice { name, device_id, registration_id, store, public_bundle })
+        Ok(SignalDevice { name, device_id, registration_id, identity_store, session_store, pre_key_store, signed_pre_key_store, kyber_pre_key_store, public_bundle })
     }
 
     /// Exports public keys and signatures only; never private key material.
@@ -175,8 +184,8 @@ impl SignalDevice {
         initiate_session(
             &peer,
             &local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
+            &mut self.session_store,
+            &mut self.identity_store,
             &bundle,
             SystemTime::now(),
             &mut csprng,
@@ -234,15 +243,201 @@ impl SignalDevice {
             &local,
             &mut self.store.session_store,
             &mut self.store.identity_store,
-            &mut self.store.pre_key_store,
-            &self.store.signed_pre_key_store,
-            &mut self.store.kyber_pre_key_store,
+            &mut self.pre_key_store,
+            &self.signed_pre_key_store,
+            &mut self.kyber_pre_key_store,
             &mut csprng,
         ).await.map_err(js_error)?;
         String::from_utf8(plaintext).map_err(js_error)
     }
 
 
+}
+
+
+// ---- Durable Signal storage adapters -------------------------------------------------
+// These stores keep Signal's canonical serialized records. The browser vault encrypts
+// the complete snapshot before IndexedDB persistence; these Rust maps are working state
+// only and must be reconstructed from a committed snapshot after each page/WASM restart.
+
+#[derive(Default)]
+struct DurableSessionStore { records: HashMap<String, Vec<u8>> }
+#[derive(Default)]
+struct DurablePreKeyStore { records: HashMap<u32, Vec<u8>> }
+#[derive(Default)]
+struct DurableSignedPreKeyStore { records: HashMap<u32, Vec<u8>> }
+#[derive(Default)]
+struct DurableKyberPreKeyStore {
+    records: HashMap<u32, Vec<u8>>,
+    replayed_base_keys: HashMap<String, Vec<Vec<u8>>>,
+}
+struct DurableIdentityStore {
+    key_pair: IdentityKeyPair,
+    registration_id: u32,
+    trusted: HashMap<String, Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IdentitySnapshot {
+    key_pair: Vec<u8>,
+    registration_id: u32,
+    trusted: HashMap<String, Vec<u8>>,
+}
+#[derive(Serialize, Deserialize)]
+struct DurableSnapshot {
+    schema: u32,
+    identity: IdentitySnapshot,
+    sessions: HashMap<String, Vec<u8>>,
+    prekeys: HashMap<u32, Vec<u8>>,
+    signed_prekeys: HashMap<u32, Vec<u8>>,
+    kyber_prekeys: HashMap<u32, Vec<u8>>,
+    kyber_replays: HashMap<String, Vec<Vec<u8>>>,
+}
+
+fn address_key(address: &ProtocolAddress) -> String {
+    format!("{}|{}", address.name(), u32::from(address.device_id()))
+}
+fn replay_key(kyber_id: KyberPreKeyId, ec_id: SignedPreKeyId) -> String {
+    format!("{}:{}", u32::from(kyber_id), u32::from(ec_id))
+}
+
+impl DurableIdentityStore {
+    fn new(key_pair: IdentityKeyPair, registration_id: u32) -> Self {
+        Self { key_pair, registration_id, trusted: HashMap::new() }
+    }
+    fn snapshot(&self) -> IdentitySnapshot {
+        IdentitySnapshot {
+            key_pair: self.key_pair.serialize().to_vec(),
+            registration_id: self.registration_id,
+            trusted: self.trusted.clone(),
+        }
+    }
+    fn restore(snapshot: IdentitySnapshot) -> Result<Self, JsValue> {
+        let key_pair = IdentityKeyPair::try_from(snapshot.key_pair.as_slice()).map_err(js_error)?;
+        let mut trusted = HashMap::new();
+        for (address, bytes) in snapshot.trusted {
+            libsignal_protocol::IdentityKey::decode(&bytes).map_err(js_error)?;
+            trusted.insert(address, bytes);
+        }
+        Ok(Self { key_pair, registration_id: snapshot.registration_id, trusted })
+    }
+}
+
+#[async_trait(?Send)]
+impl libsignal_protocol::IdentityKeyStore for DurableIdentityStore {
+    async fn get_identity_key_pair(&self) -> libsignal_protocol::Result<IdentityKeyPair> { Ok(self.key_pair) }
+    async fn get_local_registration_id(&self) -> libsignal_protocol::Result<u32> { Ok(self.registration_id) }
+    async fn save_identity(&mut self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey) -> libsignal_protocol::Result<libsignal_protocol::IdentityChange> {
+        let key = address_key(address);
+        let bytes = identity.serialize().to_vec();
+        let changed = self.trusted.get(&key).is_some_and(|old| old != &bytes);
+        self.trusted.insert(key, bytes);
+        Ok(libsignal_protocol::IdentityChange::from_changed(changed))
+    }
+    async fn is_trusted_identity(&self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey, _direction: libsignal_protocol::Direction) -> libsignal_protocol::Result<bool> {
+        Ok(self.trusted.get(&address_key(address)).is_none_or(|known| known == identity.serialize().as_ref()))
+    }
+    async fn get_identity(&self, address: &ProtocolAddress) -> libsignal_protocol::Result<Option<libsignal_protocol::IdentityKey>> {
+        self.trusted.get(&address_key(address)).map(|bytes| libsignal_protocol::IdentityKey::decode(bytes)).transpose()
+    }
+}
+
+#[async_trait(?Send)]
+impl libsignal_protocol::SessionStore for DurableSessionStore {
+    async fn load_session(&self, address: &ProtocolAddress) -> libsignal_protocol::Result<Option<libsignal_protocol::SessionRecord>> {
+        self.records.get(&address_key(address)).map(|bytes| libsignal_protocol::SessionRecord::deserialize(bytes)).transpose()
+    }
+    async fn store_session(&mut self, address: &ProtocolAddress, record: &libsignal_protocol::SessionRecord) -> libsignal_protocol::Result<()> {
+        self.records.insert(address_key(address), record.serialize()?);
+        Ok(())
+    }
+}
+#[async_trait(?Send)]
+impl libsignal_protocol::PreKeyStore for DurablePreKeyStore {
+    async fn get_pre_key(&self, id: PreKeyId) -> libsignal_protocol::Result<PreKeyRecord> {
+        self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidPreKeyId).and_then(|bytes| PreKeyRecord::deserialize(bytes))
+    }
+    async fn save_pre_key(&mut self, id: PreKeyId, record: &PreKeyRecord) -> libsignal_protocol::Result<()> {
+        self.records.insert(u32::from(id), record.serialize()?); Ok(())
+    }
+    async fn remove_pre_key(&mut self, id: PreKeyId) -> libsignal_protocol::Result<()> {
+        self.records.remove(&u32::from(id)); Ok(())
+    }
+}
+#[async_trait(?Send)]
+impl libsignal_protocol::SignedPreKeyStore for DurableSignedPreKeyStore {
+    async fn get_signed_pre_key(&self, id: SignedPreKeyId) -> libsignal_protocol::Result<SignedPreKeyRecord> {
+        self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidSignedPreKeyId).and_then(|bytes| SignedPreKeyRecord::deserialize(bytes))
+    }
+    async fn save_signed_pre_key(&mut self, id: SignedPreKeyId, record: &SignedPreKeyRecord) -> libsignal_protocol::Result<()> {
+        self.records.insert(u32::from(id), record.serialize()?); Ok(())
+    }
+}
+#[async_trait(?Send)]
+impl libsignal_protocol::KyberPreKeyStore for DurableKyberPreKeyStore {
+    async fn get_kyber_pre_key(&self, id: KyberPreKeyId) -> libsignal_protocol::Result<KyberPreKeyRecord> {
+        self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidKyberPreKeyId).and_then(|bytes| KyberPreKeyRecord::deserialize(bytes))
+    }
+    async fn save_kyber_pre_key(&mut self, id: KyberPreKeyId, record: &KyberPreKeyRecord) -> libsignal_protocol::Result<()> {
+        self.records.insert(u32::from(id), record.serialize()?); Ok(())
+    }
+    async fn mark_kyber_pre_key_used(&mut self, kyber_id: KyberPreKeyId, ec_id: SignedPreKeyId, base_key: &PublicKey) -> libsignal_protocol::Result<()> {
+        let seen = self.replayed_base_keys.entry(replay_key(kyber_id, ec_id)).or_default();
+        let encoded = base_key.serialize().to_vec();
+        if seen.contains(&encoded) {
+            return Err(libsignal_protocol::SignalProtocolError::InvalidMessage(
+                libsignal_protocol::CiphertextMessageType::PreKey, "reused base key".into()
+            ));
+        }
+        seen.push(encoded);
+        Ok(())
+    }
+}
+
+impl SignalDevice {
+    /// Serialize every private Signal record for immediate encryption by the browser vault.
+    /// Callers must not store or transmit this plaintext JSON.
+    pub fn export_state(&self) -> Result<String, JsValue> {
+        let snapshot = DurableSnapshot {
+            schema: 1,
+            identity: self.identity_store.snapshot(),
+            sessions: self.session_store.records.clone(),
+            prekeys: self.pre_key_store.records.clone(),
+            signed_prekeys: self.signed_pre_key_store.records.clone(),
+            kyber_prekeys: self.kyber_pre_key_store.records.clone(),
+            kyber_replays: self.kyber_pre_key_store.replayed_base_keys.clone(),
+        };
+        serde_json::to_string(&snapshot).map_err(js_error)
+    }
+
+    /// Restore a device from a decrypted browser-vault snapshot.
+    /// The snapshot must be authenticated by the vault before being passed here.
+    pub fn restore_state(name: String, device_id: u32, state_json: String) -> Result<SignalDevice, JsValue> {
+        let _ = address(name.clone(), device_id)?;
+        let snapshot: DurableSnapshot = serde_json::from_str(&state_json).map_err(js_error)?;
+        if snapshot.schema != 1 { return Err(JsValue::from_str("Unsupported Signal snapshot schema")); }
+        let identity_store = DurableIdentityStore::restore(snapshot.identity)?;
+        let registration_id = identity_store.registration_id;
+        Ok(SignalDevice {
+            name, device_id, registration_id, identity_store,
+            session_store: DurableSessionStore { records: snapshot.sessions },
+            pre_key_store: DurablePreKeyStore { records: snapshot.prekeys },
+            signed_pre_key_store: DurableSignedPreKeyStore { records: snapshot.signed_prekeys },
+            kyber_pre_key_store: DurableKyberPreKeyStore { records: snapshot.kyber_prekeys, replayed_base_keys: snapshot.kyber_replays },
+            public_bundle: return_public_bundle_unavailable(),
+        })
+    }
+}
+
+fn return_public_bundle_unavailable() -> BundleWire {
+    // A restored device must republish a fresh public bundle through the explicit
+    // prekey replenishment lifecycle; never fabricate private or public key material.
+    BundleWire {
+        protocol: "signal-pqxdh-v1".into(), registration_id: 0, device_id: 0,
+        identity_key: vec![], one_time_prekey_id: 0, one_time_prekey_public: vec![],
+        signed_prekey_id: 0, signed_prekey_public: vec![], signed_prekey_signature: vec![],
+        kyber_prekey_id: 0, kyber_prekey_public: vec![], kyber_prekey_signature: vec![],
+    }
 }
 
 #[cfg(test)]
