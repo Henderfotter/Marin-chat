@@ -178,3 +178,20 @@ export async function runAtomicSignalOperation({
   await vault.commit(current.revision, snapshot);
   return result;
 }
+
+
+/**
+ * Adapt wasm-bindgen's exported SignalDevice class to runAtomicSignalOperation.
+ * The module is expected to be initialized before creating this adapter.
+ */
+export function createSignalDeviceAdapter(SignalDevice) {
+  if (!SignalDevice || typeof SignalDevice.create !== "function" ||
+      typeof SignalDevice.restoreState !== "function") {
+    throw new TypeError("Initialized SignalDevice WASM exports are required");
+  }
+  return Object.freeze({
+    createDevice: (name, deviceId) => SignalDevice.create(name, deviceId),
+    restoreDevice: (name, deviceId, snapshotJson) =>
+      SignalDevice.restoreState(name, deviceId, snapshotJson)
+  });
+}
