@@ -15,3 +15,5 @@ libsignal-protocol = { package = "libsignal-protocol", path = "../../signal-libs
 # Signal's transitive getrandom 0.4 dependency needs its browser backend enabled
 # for wasm32-unknown-unknown. Feature unification activates this backend.
 getrandom = { version = "=0.4.4", features = ["wasm_js"] }
+# rand 0.9's getrandom 0.3 backend also needs explicit browser support.
+getrandom_03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
