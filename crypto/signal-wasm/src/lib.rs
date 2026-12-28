@@ -401,6 +401,7 @@ impl libsignal_protocol::KyberPreKeyStore for DurableKyberPreKeyStore {
 impl SignalDevice {
     /// Serialize every private Signal record for immediate encryption by the browser vault.
     /// Callers must not store or transmit this plaintext JSON.
+    #[wasm_bindgen(js_name = exportState)]
     pub fn export_state(&self) -> Result<String, JsValue> {
         let snapshot = DurableSnapshot {
             schema: 1,
@@ -417,6 +418,7 @@ impl SignalDevice {
 
     /// Restore a device from a decrypted browser-vault snapshot.
     /// The snapshot must be authenticated by the vault before being passed here.
+    #[wasm_bindgen(js_name = restoreState)]
     pub fn restore_state(name: String, device_id: u32, state_json: String) -> Result<SignalDevice, JsValue> {
         let _ = address(name.clone(), device_id)?;
         let snapshot: DurableSnapshot = serde_json::from_str(&state_json).map_err(js_error)?;
