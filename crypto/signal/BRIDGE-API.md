@@ -10,9 +10,10 @@ private keys, KEM decapsulation keys, root keys, chain keys, or message keys.
   protected store.
 - `publish_prekey_bundle()` — create signed EC prekey, signed PQ KEM prekey,
   and a replenishable one-time EC prekey.
-- `refresh_prekey_bundle()` — rotate the EC one-time prekey after a claim or
-  when the directory pool is low; retain a bounded overlap for already-claimed
-  bundles, commit the encrypted local snapshot, then publish the new public bundle.
+- `refresh_prekey_bundle()` — rotate the EC one-time prekey, signed EC prekey, and ML-KEM-1024 Kyber
+  prekey after claims or according to their lifecycle; retain a bounded overlap
+  for already-claimed bundles, commit the encrypted local snapshot, then publish
+  the new public bundle.
 - `verify_prekey_bundle(bundle, trusted_device_identity)` — validate
   signatures, identity binding, suite/version, expiry, and key encodings.
 - `begin_session(peer_device, bundle)` — call Signal's public
