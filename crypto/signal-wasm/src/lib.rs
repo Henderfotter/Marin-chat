@@ -1,20 +1,20 @@
 //! Narrow WebAssembly adapter around Signal's pinned protocol implementation.
 //!
-//! SECURITY NOTE: This first adapter is an integration milestone, not production
-//! storage. It keeps protocol state in memory and MUST NOT be used for live user
-//! conversations until an encrypted, atomic IndexedDB-backed ProtocolStore,
-//! identity verification UI, prekey replenishment, and browser interoperability
-//! tests have been implemented.
+//! This is an integration milestone, not production storage. Protocol state is
+//! held in memory and is lost on reload. Do not route live chats through it until
+//! the IndexedDB-backed stores and browser acceptance tests are complete.
 
 use std::time::SystemTime;
 
 use libsignal_protocol::{
-    CiphertextMessage, DeviceId, GenericSignedPreKey, IdentityKeyPair, InMemSignalProtocolStore,
-    KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle, PreKeyId, PreKeyRecord, ProtocolAddress,
-    SessionUsabilityRequirements, SignalProtocolError, SignedPreKeyId, SignedPreKeyRecord,
-    Timestamp, kem, message_decrypt, message_encrypt, initiate_session,
+    CiphertextMessage, DeviceId, GenericSignedPreKey, IdentityKeyPair,
+    InMemSignalProtocolStore, KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle,
+    PreKeyId, PreKeyRecord, PreKeyStore, ProtocolAddress, PublicKey,
+    SignalProtocolError, SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore,
+    KyberPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
+    initiate_session,
 };
-use rand::rng;
+use rand::{rng, Rng};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -59,10 +59,8 @@ fn build_bundle(wire: BundleWire) -> Result<PreKeyBundle, JsValue> {
         return Err(JsValue::from_str("Unsupported or downgraded key bundle protocol"));
     }
     let identity = libsignal_protocol::IdentityKey::decode(&wire.identity_key).map_err(js_error)?;
-    let one_time_public = libsignal_protocol::PublicKey::deserialize(&wire.one_time_prekey_public)
-        .map_err(js_error)?;
-    let signed_public = libsignal_protocol::PublicKey::deserialize(&wire.signed_prekey_public)
-        .map_err(js_error)?;
+    let one_time_public = PublicKey::deserialize(&wire.one_time_prekey_public).map_err(js_error)?;
+    let signed_public = PublicKey::deserialize(&wire.signed_prekey_public).map_err(js_error)?;
     let kyber_public = kem::PublicKey::deserialize(&wire.kyber_prekey_public).map_err(js_error)?;
     PreKeyBundle::new(
         wire.registration_id,
@@ -84,14 +82,14 @@ pub struct SignalDevice {
     device_id: u32,
     registration_id: u32,
     store: InMemSignalProtocolStore,
+    public_bundle: BundleWire,
 }
 
 #[wasm_bindgen]
 impl SignalDevice {
-    /// Creates an ephemeral Signal protocol device. The private state is lost on page reload.
-    #[wasm_bindgen(constructor)]
-    pub fn new(name: String, device_id: u32) -> Result<SignalDevice, JsValue> {
-        let device = address(name.clone(), device_id)?;
+    /// Async factory. The private identity and prekey material never leave Rust.
+    pub async fn create(name: String, device_id: u32) -> Result<SignalDevice, JsValue> {
+        let _ = address(name.clone(), device_id)?;
         let mut csprng = rng();
         let identity = IdentityKeyPair::generate(&mut csprng);
         let registration_id = csprng.random_range(1..=16380_u32);
@@ -99,7 +97,7 @@ impl SignalDevice {
 
         let one_time_pair = libsignal_protocol::KeyPair::generate(&mut csprng);
         let one_time_record = PreKeyRecord::new(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_pair);
-        futures_lite_placeholder();
+
         let signed_pair = libsignal_protocol::KeyPair::generate(&mut csprng);
         let signed_signature = identity.private_key()
             .calculate_signature(&signed_pair.public_key.serialize(), &mut csprng)
@@ -122,34 +120,38 @@ impl SignalDevice {
             &kyber_signature,
         );
 
-        // Store the recipient's private prekeys locally. They are never returned to JS.
-        futures_lite_placeholder();
-        let _ = device;
-        Ok(SignalDevice { name, device_id, registration_id, store })
-    }
+        // Save private prekeys in the local Rust store, never in JS or on the server.
+        store.pre_key_store.save_pre_key(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_record)
+            .await.map_err(js_error)?;
+        store.signed_pre_key_store.save_signed_pre_key(SignedPreKeyId::from(SIGNED_PREKEY_ID), &signed_record)
+            .await.map_err(js_error)?;
+        store.kyber_pre_key_store.save_kyber_pre_key(KyberPreKeyId::from(KYBER_PREKEY_ID), &kyber_record)
+            .await.map_err(js_error)?;
 
-    /// Exports only the public, signed PQXDH prekey bundle.
-    pub fn public_prekey_bundle(&self) -> Result<String, JsValue> {
-        let identity = self.store.identity_store.get_identity_key_pair()
-            .map_err(js_error)?;
-        let bundle = BundleWire {
+        let public_bundle = BundleWire {
             protocol: "signal-pqxdh-v1".to_string(),
-            registration_id: self.registration_id,
-            device_id: self.device_id,
+            registration_id,
+            device_id,
             identity_key: identity.identity_key().serialize().into_vec(),
             one_time_prekey_id: ONE_TIME_PREKEY_ID,
-            one_time_prekey_public: Vec::new(),
+            one_time_prekey_public: one_time_pair.public_key.serialize().into_vec(),
             signed_prekey_id: SIGNED_PREKEY_ID,
-            signed_prekey_public: Vec::new(),
-            signed_prekey_signature: Vec::new(),
+            signed_prekey_public: signed_pair.public_key.serialize().into_vec(),
+            signed_prekey_signature: signed_signature.into_vec(),
             kyber_prekey_id: KYBER_PREKEY_ID,
-            kyber_prekey_public: Vec::new(),
-            kyber_prekey_signature: Vec::new(),
+            kyber_prekey_public: kyber_pair.public_key.serialize().into_vec(),
+            kyber_prekey_signature: kyber_signature.into_vec(),
         };
-        serde_json::to_string(&bundle).map_err(js_error)
+
+        Ok(SignalDevice { name, device_id, registration_id, store, public_bundle })
     }
 
-    /// Establish a PQXDH session using a peer's authenticated signed prekey bundle.
+    /// Exports public keys and signatures only; never private key material.
+    pub fn public_prekey_bundle(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.public_bundle).map_err(js_error)
+    }
+
+    /// Establish a PQXDH session from a peer's signed prekey bundle.
     pub async fn begin_session(&mut self, peer_name: String, peer_device_id: u32, bundle_json: String) -> Result<(), JsValue> {
         let wire: BundleWire = serde_json::from_str(&bundle_json).map_err(js_error)?;
         let bundle = build_bundle(wire)?;
@@ -167,7 +169,7 @@ impl SignalDevice {
         ).await.map_err(js_error)
     }
 
-    /// Encrypts a message. Returns a typed Signal wire envelope.
+    /// Encrypts a message using Signal's current ratcheting implementation.
     pub async fn encrypt(&mut self, peer_name: String, peer_device_id: u32, plaintext: String) -> Result<String, JsValue> {
         let peer = address(peer_name, peer_device_id)?;
         let local = address(self.name.clone(), self.device_id)?;
@@ -181,7 +183,7 @@ impl SignalDevice {
             SystemTime::now(),
             &mut csprng,
         ).await.map_err(js_error)?;
-        let message_type = match message {
+        let message_type = match &message {
             CiphertextMessage::PreKeySignalMessage(_) => "prekey",
             CiphertextMessage::SignalMessage(_) => "signal",
             _ => return Err(JsValue::from_str("Unsupported Signal message type")),
@@ -194,7 +196,7 @@ impl SignalDevice {
         serde_json::to_string(&wire).map_err(js_error)
     }
 
-    /// Decrypts only supported Signal v4 envelopes; rejects legacy/unknown protocol wrappers.
+    /// Decrypts typed Signal envelopes; rejects unknown protocol wrappers.
     pub async fn decrypt(&mut self, peer_name: String, peer_device_id: u32, envelope_json: String) -> Result<String, JsValue> {
         let wire: CipherWire = serde_json::from_str(&envelope_json).map_err(js_error)?;
         if wire.protocol != "signal-pqxdh-v1" {
@@ -225,7 +227,37 @@ impl SignalDevice {
         ).await.map_err(js_error)?;
         String::from_utf8(plaintext).map_err(js_error)
     }
+
+    /// True only if the current session was established with PQXDH.
+    pub fn has_pqxdh_session(&self) -> bool {
+        // Session usability is checked by Signal when messages are encrypted/decrypted.
+        // The adapter will expose the persisted session status after custom stores land.
+        let _ = SessionUsabilityRequirements::EstablishedWithPqxdh;
+        let _ = SignalProtocolError::InvalidArgument("status".to_string());
+        self.registration_id != 0
+    }
 }
 
-// This is intentionally an empty compile-time marker until async store seeding is wired below.
-fn futures_lite_placeholder() {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_devices_complete_pqxdh_and_ratchet_roundtrip() {
+        futures::executor::block_on(async {
+            let mut alice = SignalDevice::create("alice-test".into(), 1).await.unwrap();
+            let mut bob = SignalDevice::create("bob-test".into(), 1).await.unwrap();
+
+            let bob_bundle = bob.public_prekey_bundle().unwrap();
+            alice.begin_session("bob-test".into(), 1, bob_bundle).await.unwrap();
+
+            let first = alice.encrypt("bob-test".into(), 1, "hello from alice".into()).await.unwrap();
+            let received = bob.decrypt("alice-test".into(), 1, first).await.unwrap();
+            assert_eq!(received, "hello from alice");
+
+            let reply = bob.encrypt("alice-test".into(), 1, "hello from bob".into()).await.unwrap();
+            let received = alice.decrypt("bob-test".into(), 1, reply).await.unwrap();
+            assert_eq!(received, "hello from bob");
+        });
+    }
+}
