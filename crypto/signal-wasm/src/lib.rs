@@ -110,7 +110,7 @@ impl SignalDevice {
         let mut csprng = rng();
         let identity = IdentityKeyPair::generate(&mut csprng);
         let registration_id = csprng.random_range(1..=16380_u32);
-        let mut identity_store = DurableIdentityStore::new(identity, registration_id);
+        let identity_store = DurableIdentityStore::new(identity, registration_id);
 
         let one_time_pair = libsignal_protocol::KeyPair::generate(&mut csprng);
         let one_time_record = PreKeyRecord::new(PreKeyId::from(ONE_TIME_PREKEY_ID), &one_time_pair);
@@ -138,7 +138,7 @@ impl SignalDevice {
         );
 
         // Save private prekeys in the local Rust store, never on the server.
-        let mut session_store = DurableSessionStore::default();
+        let session_store = DurableSessionStore::default();
         let mut pre_key_store = DurablePreKeyStore::default();
         let mut signed_pre_key_store = DurableSignedPreKeyStore::default();
         let mut kyber_pre_key_store = DurableKyberPreKeyStore::default();
@@ -243,8 +243,8 @@ impl SignalDevice {
             &message,
             &peer,
             &local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
+            &mut self.session_store,
+            &mut self.identity_store,
             &mut self.pre_key_store,
             &self.signed_pre_key_store,
             &mut self.kyber_pre_key_store,
@@ -329,62 +329,62 @@ impl DurableIdentityStore {
 #[async_trait(?Send)]
 impl libsignal_protocol::IdentityKeyStore for DurableIdentityStore {
     async fn get_identity_key_pair(&self) -> ProtocolResult<IdentityKeyPair> { Ok(self.key_pair) }
-    async fn get_local_registration_id(&self) -> libsignal_protocol::Result<u32> { Ok(self.registration_id) }
-    async fn save_identity(&mut self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey) -> libsignal_protocol::Result<libsignal_protocol::IdentityChange> {
+    async fn get_local_registration_id(&self) -> ProtocolResult<u32> { Ok(self.registration_id) }
+    async fn save_identity(&mut self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey) -> ProtocolResult<libsignal_protocol::IdentityChange> {
         let key = address_key(address);
         let bytes = identity.serialize().to_vec();
         let changed = self.trusted.get(&key).is_some_and(|old| old != &bytes);
         self.trusted.insert(key, bytes);
         Ok(libsignal_protocol::IdentityChange::from_changed(changed))
     }
-    async fn is_trusted_identity(&self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey, _direction: libsignal_protocol::Direction) -> libsignal_protocol::Result<bool> {
+    async fn is_trusted_identity(&self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey, _direction: libsignal_protocol::Direction) -> ProtocolResult<bool> {
         Ok(self.trusted.get(&address_key(address)).is_none_or(|known| known.as_slice() == identity.serialize().as_ref()))
     }
-    async fn get_identity(&self, address: &ProtocolAddress) -> libsignal_protocol::Result<Option<libsignal_protocol::IdentityKey>> {
+    async fn get_identity(&self, address: &ProtocolAddress) -> ProtocolResult<Option<libsignal_protocol::IdentityKey>> {
         self.trusted.get(&address_key(address)).map(|bytes| libsignal_protocol::IdentityKey::decode(bytes)).transpose()
     }
 }
 
 #[async_trait(?Send)]
 impl libsignal_protocol::SessionStore for DurableSessionStore {
-    async fn load_session(&self, address: &ProtocolAddress) -> libsignal_protocol::Result<Option<libsignal_protocol::SessionRecord>> {
+    async fn load_session(&self, address: &ProtocolAddress) -> ProtocolResult<Option<libsignal_protocol::SessionRecord>> {
         self.records.get(&address_key(address)).map(|bytes| libsignal_protocol::SessionRecord::deserialize(bytes)).transpose()
     }
-    async fn store_session(&mut self, address: &ProtocolAddress, record: &libsignal_protocol::SessionRecord) -> libsignal_protocol::Result<()> {
+    async fn store_session(&mut self, address: &ProtocolAddress, record: &libsignal_protocol::SessionRecord) -> ProtocolResult<()> {
         self.records.insert(address_key(address), record.serialize()?);
         Ok(())
     }
 }
 #[async_trait(?Send)]
 impl libsignal_protocol::PreKeyStore for DurablePreKeyStore {
-    async fn get_pre_key(&self, id: PreKeyId) -> libsignal_protocol::Result<PreKeyRecord> {
+    async fn get_pre_key(&self, id: PreKeyId) -> ProtocolResult<PreKeyRecord> {
         self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidPreKeyId).and_then(|bytes| PreKeyRecord::deserialize(bytes))
     }
-    async fn save_pre_key(&mut self, id: PreKeyId, record: &PreKeyRecord) -> libsignal_protocol::Result<()> {
+    async fn save_pre_key(&mut self, id: PreKeyId, record: &PreKeyRecord) -> ProtocolResult<()> {
         self.records.insert(u32::from(id), record.serialize()?); Ok(())
     }
-    async fn remove_pre_key(&mut self, id: PreKeyId) -> libsignal_protocol::Result<()> {
+    async fn remove_pre_key(&mut self, id: PreKeyId) -> ProtocolResult<()> {
         self.records.remove(&u32::from(id)); Ok(())
     }
 }
 #[async_trait(?Send)]
 impl libsignal_protocol::SignedPreKeyStore for DurableSignedPreKeyStore {
-    async fn get_signed_pre_key(&self, id: SignedPreKeyId) -> libsignal_protocol::Result<SignedPreKeyRecord> {
+    async fn get_signed_pre_key(&self, id: SignedPreKeyId) -> ProtocolResult<SignedPreKeyRecord> {
         self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidSignedPreKeyId).and_then(|bytes| SignedPreKeyRecord::deserialize(bytes))
     }
-    async fn save_signed_pre_key(&mut self, id: SignedPreKeyId, record: &SignedPreKeyRecord) -> libsignal_protocol::Result<()> {
+    async fn save_signed_pre_key(&mut self, id: SignedPreKeyId, record: &SignedPreKeyRecord) -> ProtocolResult<()> {
         self.records.insert(u32::from(id), record.serialize()?); Ok(())
     }
 }
 #[async_trait(?Send)]
 impl libsignal_protocol::KyberPreKeyStore for DurableKyberPreKeyStore {
-    async fn get_kyber_pre_key(&self, id: KyberPreKeyId) -> libsignal_protocol::Result<KyberPreKeyRecord> {
+    async fn get_kyber_pre_key(&self, id: KyberPreKeyId) -> ProtocolResult<KyberPreKeyRecord> {
         self.records.get(&u32::from(id)).ok_or(libsignal_protocol::SignalProtocolError::InvalidKyberPreKeyId).and_then(|bytes| KyberPreKeyRecord::deserialize(bytes))
     }
-    async fn save_kyber_pre_key(&mut self, id: KyberPreKeyId, record: &KyberPreKeyRecord) -> libsignal_protocol::Result<()> {
+    async fn save_kyber_pre_key(&mut self, id: KyberPreKeyId, record: &KyberPreKeyRecord) -> ProtocolResult<()> {
         self.records.insert(u32::from(id), record.serialize()?); Ok(())
     }
-    async fn mark_kyber_pre_key_used(&mut self, kyber_id: KyberPreKeyId, ec_id: SignedPreKeyId, base_key: &PublicKey) -> libsignal_protocol::Result<()> {
+    async fn mark_kyber_pre_key_used(&mut self, kyber_id: KyberPreKeyId, ec_id: SignedPreKeyId, base_key: &PublicKey) -> ProtocolResult<()> {
         let seen = self.replayed_base_keys.entry(replay_key(kyber_id, ec_id)).or_default();
         let encoded = base_key.serialize().to_vec();
         if seen.contains(&encoded) {
