@@ -249,7 +249,7 @@ mod tests {
             assert_eq!(received, "hello from alice");
 
             let reply = bob.encrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, "hello from bob".into()).await.unwrap();
-            let received = alice.decrypt("bob-test".into(), 1, reply).await.unwrap();
+            let received = alice.decrypt("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, reply).await.unwrap();
             assert_eq!(received, "hello from bob");
         });
     }
