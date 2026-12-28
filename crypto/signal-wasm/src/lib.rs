@@ -588,6 +588,26 @@ mod tests {
     }
 
     #[test]
+    fn batched_one_time_prekey_pool_survives_snapshot_restore() {
+        futures::executor::block_on(async {
+            let mut device = SignalDevice::create("pool-test".into(), 9).await.unwrap();
+            let pool_json = device.generate_one_time_prekey_pool(20).await.unwrap();
+            let pool: Vec<OneTimePrekeyWire> = serde_json::from_str(&pool_json).unwrap();
+            assert_eq!(pool.len(), 20);
+            assert_eq!(pool[0].id, 1);
+            assert_eq!(pool.iter().map(|p| p.id).collect::<std::collections::HashSet<_>>().len(), 20);
+            for item in &pool {
+                assert!(device.pre_key_store.records.contains_key(&item.id));
+            }
+            let snapshot = device.export_state().unwrap();
+            let restored = SignalDevice::restore_state("pool-test".into(), 9, snapshot).unwrap();
+            for item in &pool {
+                assert!(restored.pre_key_store.records.contains_key(&item.id));
+            }
+        });
+    }
+
+    #[test]
     fn one_time_prekey_rotation_survives_snapshot_restore() {
         futures::executor::block_on(async {
             let mut device = SignalDevice::create("rotation-test".into(), 7).await.unwrap();
