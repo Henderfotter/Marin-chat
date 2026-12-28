@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-libsignal-protocol = { package = "libsignal-protocol", path = "../../signal-libsignal/rust/protocol" }
+libsignal-protocol = { package = "libsignal-protocol", path = "../../signal-libsignal/rust/protocol", features = ["mlkem1024"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 serde = { version = "1.0.220", features = ["derive"] }
