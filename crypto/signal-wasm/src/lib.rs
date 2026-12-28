@@ -497,6 +497,19 @@ mod tests {
             let received = bob.decrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, first).await.unwrap();
             assert_eq!(received, "hello from alice");
 
+            // Simulate independent WASM/browser restarts after the first message.
+            let bob_bundle_before_reload = bob.public_prekey_bundle().unwrap();
+            let bob_snapshot = bob.export_state().unwrap();
+            bob = SignalDevice::restore_state(
+                "04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, bob_snapshot
+            ).unwrap();
+            assert_eq!(bob.public_prekey_bundle().unwrap(), bob_bundle_before_reload);
+
+            let alice_snapshot = alice.export_state().unwrap();
+            alice = SignalDevice::restore_state(
+                "04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, alice_snapshot
+            ).unwrap();
+
             let reply = bob.encrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, "hello from bob".into()).await.unwrap();
             let received = alice.decrypt("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, reply).await.unwrap();
             assert_eq!(received, "hello from bob");
