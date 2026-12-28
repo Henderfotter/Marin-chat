@@ -20,10 +20,13 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 const SIGNED_PREKEY_ID: u32 = 1;
+
+type ProtocolResult<T> = std::result::Result<T, libsignal_protocol::SignalProtocolError>;
 const KYBER_PREKEY_ID: u32 = 1;
 const ONE_TIME_PREKEY_ID: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
+#[derive(Clone)]
 struct BundleWire {
     protocol: String,
     registration_id: u32,
@@ -201,8 +204,8 @@ impl SignalDevice {
             plaintext.as_bytes(),
             &peer,
             &local,
-            &mut self.store.session_store,
-            &mut self.store.identity_store,
+            &mut self.session_store,
+            &mut self.identity_store,
             SystemTime::now(),
             &mut csprng,
         ).await.map_err(js_error)?;
@@ -286,6 +289,7 @@ struct IdentitySnapshot {
 #[derive(Serialize, Deserialize)]
 struct DurableSnapshot {
     schema: u32,
+    public_bundle: BundleWire,
     identity: IdentitySnapshot,
     sessions: HashMap<String, Vec<u8>>,
     prekeys: HashMap<u32, Vec<u8>>,
@@ -325,7 +329,7 @@ impl DurableIdentityStore {
 
 #[async_trait(?Send)]
 impl libsignal_protocol::IdentityKeyStore for DurableIdentityStore {
-    async fn get_identity_key_pair(&self) -> libsignal_protocol::Result<IdentityKeyPair> { Ok(self.key_pair) }
+    async fn get_identity_key_pair(&self) -> ProtocolResult<IdentityKeyPair> { Ok(self.key_pair) }
     async fn get_local_registration_id(&self) -> libsignal_protocol::Result<u32> { Ok(self.registration_id) }
     async fn save_identity(&mut self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey) -> libsignal_protocol::Result<libsignal_protocol::IdentityChange> {
         let key = address_key(address);
@@ -335,7 +339,7 @@ impl libsignal_protocol::IdentityKeyStore for DurableIdentityStore {
         Ok(libsignal_protocol::IdentityChange::from_changed(changed))
     }
     async fn is_trusted_identity(&self, address: &ProtocolAddress, identity: &libsignal_protocol::IdentityKey, _direction: libsignal_protocol::Direction) -> libsignal_protocol::Result<bool> {
-        Ok(self.trusted.get(&address_key(address)).is_none_or(|known| known == identity.serialize().as_ref()))
+        Ok(self.trusted.get(&address_key(address)).is_none_or(|known| known.as_slice() == identity.serialize().as_ref()))
     }
     async fn get_identity(&self, address: &ProtocolAddress) -> libsignal_protocol::Result<Option<libsignal_protocol::IdentityKey>> {
         self.trusted.get(&address_key(address)).map(|bytes| libsignal_protocol::IdentityKey::decode(bytes)).transpose()
@@ -400,6 +404,7 @@ impl SignalDevice {
     pub fn export_state(&self) -> Result<String, JsValue> {
         let snapshot = DurableSnapshot {
             schema: 1,
+            public_bundle: self.public_bundle.clone(),
             identity: self.identity_store.snapshot(),
             sessions: self.session_store.records.clone(),
             prekeys: self.pre_key_store.records.clone(),
@@ -424,21 +429,11 @@ impl SignalDevice {
             pre_key_store: DurablePreKeyStore { records: snapshot.prekeys },
             signed_pre_key_store: DurableSignedPreKeyStore { records: snapshot.signed_prekeys },
             kyber_pre_key_store: DurableKyberPreKeyStore { records: snapshot.kyber_prekeys, replayed_base_keys: snapshot.kyber_replays },
-            public_bundle: return_public_bundle_unavailable(),
+            public_bundle: snapshot.public_bundle,
         })
     }
 }
 
-fn return_public_bundle_unavailable() -> BundleWire {
-    // A restored device must republish a fresh public bundle through the explicit
-    // prekey replenishment lifecycle; never fabricate private or public key material.
-    BundleWire {
-        protocol: "signal-pqxdh-v1".into(), registration_id: 0, device_id: 0,
-        identity_key: vec![], one_time_prekey_id: 0, one_time_prekey_public: vec![],
-        signed_prekey_id: 0, signed_prekey_public: vec![], signed_prekey_signature: vec![],
-        kyber_prekey_id: 0, kyber_prekey_public: vec![], kyber_prekey_signature: vec![],
-    }
-}
 
 #[cfg(test)]
 mod tests {
