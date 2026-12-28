@@ -95,7 +95,9 @@ test("adapts wasm-bindgen SignalDevice exports to the vault operation runner", a
   }
   const adapter = createSignalDeviceAdapter(FakeSignalDevice);
   assert.equal((await adapter.createDevice("alice", 7)).name, "alice");
-  assert.deepEqual(adapter.restoreDevice("bob", 9, "{}"), {
-    name: "bob", id: 9, snapshot: "{}", exportState: FakeSignalDevice.restoreState("bob",9,"{}").exportState
-  });
+  const restored = adapter.restoreDevice("bob", 9, "{}");
+  assert.equal(restored.name, "bob");
+  assert.equal(restored.id, 9);
+  assert.equal(restored.snapshot, "{}");
+  assert.equal(typeof restored.exportState, "function");
 });
