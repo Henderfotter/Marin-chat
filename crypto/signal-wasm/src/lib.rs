@@ -10,7 +10,7 @@ use libsignal_protocol::{
     CiphertextMessage, DeviceId, GenericSignedPreKey, IdentityKeyPair,
     InMemSignalProtocolStore, KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle,
     PreKeyId, PreKeyRecord, PreKeyStore, ProtocolAddress, PublicKey,
-    SignalProtocolError, SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore,
+    SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore,
     KyberPreKeyStore, Timestamp, kem, message_decrypt, message_encrypt,
     initiate_session,
 };
@@ -228,14 +228,7 @@ impl SignalDevice {
         String::from_utf8(plaintext).map_err(js_error)
     }
 
-    /// True only if the current session was established with PQXDH.
-    pub fn has_pqxdh_session(&self) -> bool {
-        // Session usability is checked by Signal when messages are encrypted/decrypted.
-        // The adapter will expose the persisted session status after custom stores land.
-        let _ = SessionUsabilityRequirements::EstablishedWithPqxdh;
-        let _ = SignalProtocolError::InvalidArgument("status".to_string());
-        self.registration_id != 0
-    }
+
 }
 
 #[cfg(test)]
@@ -251,11 +244,11 @@ mod tests {
             let bob_bundle = bob.public_prekey_bundle().unwrap();
             alice.begin_session("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, bob_bundle).await.unwrap();
 
-            let first = alice.encrypt("bob-test".into(), 1, "hello from alice".into()).await.unwrap();
+            let first = alice.encrypt("04899A85-4C9E-44CC-8428-A02AB69335F2".into(), 1, "hello from alice".into()).await.unwrap();
             let received = bob.decrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, first).await.unwrap();
             assert_eq!(received, "hello from alice");
 
-            let reply = bob.encrypt("alice-test".into(), 1, "hello from bob".into()).await.unwrap();
+            let reply = bob.encrypt("04899A85-4C9E-44CC-8428-A02AB69335F1".into(), 1, "hello from bob".into()).await.unwrap();
             let received = alice.decrypt("bob-test".into(), 1, reply).await.unwrap();
             assert_eq!(received, "hello from bob");
         });
