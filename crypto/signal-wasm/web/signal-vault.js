@@ -136,3 +136,45 @@ export async function openSignalVault({ accountId, deviceId, indexedDBImpl, cryp
     close() { if (!closed) { closed = true; db.close(); } }
   });
 }
+
+
+/**
+ * Execute one Signal operation against a private working device and commit its
+ * complete resulting snapshot before returning any result/ciphertext.
+ *
+ * createDevice(name, deviceId) and restoreDevice(name, deviceId, snapshotJson)
+ * are the wasm-bindgen factory/static restore exports. The callback receives
+ * the device and must perform exactly one protocol operation. A failed operation
+ * or failed CAS commit never returns a message to the caller.
+ */
+export async function runAtomicSignalOperation({
+  vault,
+  name,
+  deviceId,
+  createDevice,
+  restoreDevice,
+  operation
+} = {}) {
+  if (!vault || typeof vault.read !== "function" || typeof vault.commit !== "function") {
+    throw new TypeError("An open Signal vault is required");
+  }
+  if (typeof createDevice !== "function" || typeof restoreDevice !== "function") {
+    throw new TypeError("Signal WASM create/restore functions are required");
+  }
+  if (typeof operation !== "function") throw new TypeError("A Signal operation callback is required");
+
+  const current = await vault.read();
+  const device = current.state === null
+    ? await createDevice(name, deviceId)
+    : restoreDevice(name, deviceId, JSON.stringify(current.state));
+
+  const result = await operation(device);
+  const snapshotJson = device.exportState();
+  if (typeof snapshotJson !== "string") throw new Error("Signal WASM returned an invalid state snapshot");
+  const snapshot = JSON.parse(snapshotJson);
+
+  // Commit the advanced ratchet and consumed prekeys atomically. Do not expose
+  // the operation result (especially ciphertext) until durable storage succeeds.
+  await vault.commit(current.revision, snapshot);
+  return result;
+}
